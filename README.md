@@ -9,3 +9,5 @@
 [Сравнение NTSC, PAL и SECAM](docs/research/television/comparison.md) · [Как VHS записывает цвет](docs/research/magnetic/colour-recording.md)
 
 [Почему серая решётка становится цветной в PAL](docs/research/television/pal.md) · [Запустить опыт](experiments/pal/README.md)
+
+[Кинескопы 2УСЦТ и Sony](docs/research/crt/receivers.md) · [Луч, маска и разрешение](docs/research/crt/beam.md) · [Послесвечение и съёмка экрана](docs/research/crt/light.md)
