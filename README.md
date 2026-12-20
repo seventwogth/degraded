@@ -11,3 +11,7 @@
 [Почему серая решётка становится цветной в PAL](docs/research/television/pal.md) · [Запустить опыт](experiments/pal/README.md)
 
 [Кинескопы 2УСЦТ и Sony](docs/research/crt/receivers.md) · [Луч, маска и разрешение](docs/research/crt/beam.md) · [Послесвечение и съёмка экрана](docs/research/crt/light.md)
+
+[Магнитная запись](docs/research/magnetic/recording.md) · [Кассетные головки](docs/research/magnetic/heads.md) · [Детонация и износ](docs/research/magnetic/transport.md) · [Шумоподавление](docs/research/magnetic/noise.md)
+
+[Две фонограммы VHS](docs/research/magnetic/vhs-audio.md) · [Атлас звуковых дефектов](docs/artifacts/audio/atlas.md)

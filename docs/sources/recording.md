@@ -30,5 +30,7 @@
 
 ## Аудиолента и гистерезис
 
+[Паспорта лент, схемы кассетных дек, измерения и звук VHS](tape.md) · [Диагностика звуковых дефектов](../artifacts/audio/atlas.md)
+
 - Jatin Chowdhury, [Real-Time Physical Modelling for Analog Tape Machines](https://dafx.de/paper-archive/details/Z5Ow_E5YHVxvndTAyeEuzA), DAFx-19, Бирмингем, 2019. [Статья в архиве конференции, PDF](https://www.dafx.de/paper-archive/2019/DAFx2019_paper_3.pdf). Физическая модель записи и пример магнитофона Sony TC-260.
 - Jatin Chowdhury, [Digitizing Hysteresis](https://github.com/jatinchowdhury18/AnalogTapeModel/blob/master/Notes/Digitizing%20Hysteresis.md). Рабочие заметки автора о численном расчёте гистерезиса в AnalogTapeModel. В [концепции](../engine.md) использованы именно заметки. Статья выше даёт общий контекст.
