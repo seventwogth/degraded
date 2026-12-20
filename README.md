@@ -4,6 +4,8 @@
 
 [Физика сигнала, устройство моделей и художественные эксперименты](docs/engine.md)
 
-[Библиотека источников](docs/sources/README.md) · [Исследования PAL и VHS](docs/research/README.md) · [Атлас видеоартефактов](docs/artifacts/video/atlas.md)
+[Библиотека источников](docs/sources/README.md) · [Карта исследований](docs/research/README.md) · [Атлас видеоартефактов](docs/artifacts/video/atlas.md)
+
+[Сравнение NTSC, PAL и SECAM](docs/research/television/comparison.md) · [Как VHS записывает цвет](docs/research/magnetic/colour-recording.md)
 
 [Почему серая решётка становится цветной в PAL](docs/research/television/pal.md) · [Запустить опыт](experiments/pal/README.md)
