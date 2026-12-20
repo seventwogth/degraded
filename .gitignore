@@ -1,6 +1,8 @@
 __pycache__/
 .venv/
 pal-out/
+/build/
+/degraded-out/
 
 # Local reading copies of third-party publications
 /docs/sources/files/
