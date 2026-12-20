@@ -1,3 +1,6 @@
 __pycache__/
 .venv/
 pal-out/
+
+# Local reading copies of third-party publications
+/docs/sources/files/
