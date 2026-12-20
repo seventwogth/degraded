@@ -6,7 +6,7 @@
 
 | Публикация | Что искать |
 | --- | --- |
-| Kodak, [VISION3 500T Color Negative Film 5219/7219](https://www.kodak.com/en/motion/product/camera-films/500t-5219-7219/) · [Технический лист Kodak, PDF](https://www.kodak.com/content/products-brochures/Film/VISION3_5219_7219_Technical-data.pdf) | Характеристические кривые конкретной эмульсии и условия экспонирования. См. [плёнка](../engine.md#film) |
+| Kodak, [VISION3 500T Color Negative Film 5219/7219](https://www.kodak.com/en/motion/product/camera-films/500t-5219-7219/) · [Технический лист Kodak, PDF](https://www.kodak.com/content/products-brochures/motion-picture/KODAK-VISION3-5219-7219-technical-information.pdf) | Характеристические кривые конкретной эмульсии и условия экспонирования. См. [эмульсия и зерно](../research/film/emulsion.md) и [библиография по киноплёнке](film.md) |
 | E Ink, [Electronic Ink. How It Works](https://www.eink.com/tech/detail/How_it_works) | Объяснение электрофоретического принципа от производителя. Для временных характеристик конкретной матрицы ещё нужен её паспорт. См. [дисплеи](../engine.md#display) |
 
 ## Дизеринг и символьная графика

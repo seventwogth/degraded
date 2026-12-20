@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="500" viewBox="0 0 1000 500" role="img" aria-labelledby="title desc">
+  <title id="title">Один кинокадр на двух или трёх телевизионных полях</title>
+  <desc id="desc">За десять полей в первой строке передаются пять кинокадров, во второй четыре. В третьей и четвёртой парах нижней строки соседние поля принадлежат разным кинокадрам.</desc>
+  <rect width="1000" height="500" rx="12" fill="#f5f7fa"/>
+  <g font-family="DejaVu Sans, sans-serif" fill="#162a41">
+    <text x="34" y="42" font-size="24" fill="#162a41" font-weight="bold">Как десять полей складываются в пять телевизионных кадров</text>
+    <text x="34" y="74" font-size="16" fill="#162a41">Буква обозначает исходный кинокадр. Каждый прямоугольник содержит строки одной чётности.</text>
+    <text x="34" y="118" font-size="19" fill="#162a41" font-weight="bold">2:2     25 кадров/с → 50 полей/с</text>
+    <rect x="36" y="145" rx="5" width="88" height="69" fill="#b5def8"/>
+    <text x="80" y="170" font-size="14" fill="#162a41" text-anchor="middle">поле 1</text>
+    <text x="80" y="201" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">A</text>
+    <rect x="128" y="145" rx="5" width="88" height="69" fill="#b5def8"/>
+    <text x="172" y="170" font-size="14" fill="#162a41" text-anchor="middle">поле 2</text>
+    <text x="172" y="201" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">A</text>
+    <path d="M37 219v6h178v-6" fill="none" stroke="#405365" stroke-width="2"/>
+    <text x="126" y="249" font-size="16" fill="#405365" font-weight="bold" text-anchor="middle">AA</text>
+    <rect x="223" y="145" rx="5" width="88" height="69" fill="#b6e6d4"/>
+    <text x="267" y="170" font-size="14" fill="#162a41" text-anchor="middle">поле 3</text>
+    <text x="267" y="201" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">B</text>
+    <rect x="315" y="145" rx="5" width="88" height="69" fill="#b6e6d4"/>
+    <text x="359" y="170" font-size="14" fill="#162a41" text-anchor="middle">поле 4</text>
+    <text x="359" y="201" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">B</text>
+    <path d="M224 219v6h178v-6" fill="none" stroke="#405365" stroke-width="2"/>
+    <text x="313" y="249" font-size="16" fill="#405365" font-weight="bold" text-anchor="middle">BB</text>
+    <rect x="410" y="145" rx="5" width="88" height="69" fill="#ffe1a3"/>
+    <text x="454" y="170" font-size="14" fill="#162a41" text-anchor="middle">поле 5</text>
+    <text x="454" y="201" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">C</text>
+    <rect x="502" y="145" rx="5" width="88" height="69" fill="#ffe1a3"/>
+    <text x="546" y="170" font-size="14" fill="#162a41" text-anchor="middle">поле 6</text>
+    <text x="546" y="201" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">C</text>
+    <path d="M411 219v6h178v-6" fill="none" stroke="#405365" stroke-width="2"/>
+    <text x="500" y="249" font-size="16" fill="#405365" font-weight="bold" text-anchor="middle">CC</text>
+    <rect x="597" y="145" rx="5" width="88" height="69" fill="#e1d4fb"/>
+    <text x="641" y="170" font-size="14" fill="#162a41" text-anchor="middle">поле 7</text>
+    <text x="641" y="201" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">D</text>
+    <rect x="689" y="145" rx="5" width="88" height="69" fill="#e1d4fb"/>
+    <text x="733" y="170" font-size="14" fill="#162a41" text-anchor="middle">поле 8</text>
+    <text x="733" y="201" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">D</text>
+    <path d="M598 219v6h178v-6" fill="none" stroke="#405365" stroke-width="2"/>
+    <text x="687" y="249" font-size="16" fill="#405365" font-weight="bold" text-anchor="middle">DD</text>
+    <rect x="784" y="145" rx="5" width="88" height="69" fill="#ffc8c8"/>
+    <text x="828" y="170" font-size="14" fill="#162a41" text-anchor="middle">поле 9</text>
+    <text x="828" y="201" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">E</text>
+    <rect x="876" y="145" rx="5" width="88" height="69" fill="#ffc8c8"/>
+    <text x="920" y="170" font-size="14" fill="#162a41" text-anchor="middle">поле 10</text>
+    <text x="920" y="201" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">E</text>
+    <path d="M785 219v6h178v-6" fill="none" stroke="#405365" stroke-width="2"/>
+    <text x="874" y="249" font-size="16" fill="#405365" font-weight="bold" text-anchor="middle">EE</text>
+    <text x="34" y="290" font-size="19" fill="#162a41" font-weight="bold">3:2     24 000/1001 кадра/с → 60 000/1001 поля/с</text>
+    <rect x="36" y="317" rx="5" width="88" height="69" fill="#b5def8"/>
+    <text x="80" y="342" font-size="14" fill="#162a41" text-anchor="middle">поле 1</text>
+    <text x="80" y="373" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">A</text>
+    <rect x="128" y="317" rx="5" width="88" height="69" fill="#b5def8"/>
+    <text x="172" y="342" font-size="14" fill="#162a41" text-anchor="middle">поле 2</text>
+    <text x="172" y="373" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">A</text>
+    <path d="M37 391v6h178v-6" fill="none" stroke="#405365" stroke-width="2"/>
+    <text x="126" y="421" font-size="16" fill="#405365" font-weight="bold" text-anchor="middle">AA</text>
+    <rect x="223" y="317" rx="5" width="88" height="69" fill="#b6e6d4"/>
+    <text x="267" y="342" font-size="14" fill="#162a41" text-anchor="middle">поле 3</text>
+    <text x="267" y="373" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">B</text>
+    <rect x="315" y="317" rx="5" width="88" height="69" fill="#b6e6d4"/>
+    <text x="359" y="342" font-size="14" fill="#162a41" text-anchor="middle">поле 4</text>
+    <text x="359" y="373" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">B</text>
+    <path d="M224 391v6h178v-6" fill="none" stroke="#405365" stroke-width="2"/>
+    <text x="313" y="421" font-size="16" fill="#405365" font-weight="bold" text-anchor="middle">BB</text>
+    <rect x="410" y="317" rx="5" width="88" height="69" fill="#b6e6d4"/>
+    <text x="454" y="342" font-size="14" fill="#162a41" text-anchor="middle">поле 5</text>
+    <text x="454" y="373" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">B</text>
+    <rect x="502" y="317" rx="5" width="88" height="69" fill="#ffe1a3"/>
+    <text x="546" y="342" font-size="14" fill="#162a41" text-anchor="middle">поле 6</text>
+    <text x="546" y="373" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">C</text>
+    <path d="M411 391v6h178v-6" fill="none" stroke="#a73315" stroke-width="2"/>
+    <text x="500" y="421" font-size="16" fill="#a73315" font-weight="bold" text-anchor="middle">BC   разные</text>
+    <rect x="597" y="317" rx="5" width="88" height="69" fill="#ffe1a3"/>
+    <text x="641" y="342" font-size="14" fill="#162a41" text-anchor="middle">поле 7</text>
+    <text x="641" y="373" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">C</text>
+    <rect x="689" y="317" rx="5" width="88" height="69" fill="#e1d4fb"/>
+    <text x="733" y="342" font-size="14" fill="#162a41" text-anchor="middle">поле 8</text>
+    <text x="733" y="373" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">D</text>
+    <path d="M598 391v6h178v-6" fill="none" stroke="#a73315" stroke-width="2"/>
+    <text x="687" y="421" font-size="16" fill="#a73315" font-weight="bold" text-anchor="middle">CD   разные</text>
+    <rect x="784" y="317" rx="5" width="88" height="69" fill="#e1d4fb"/>
+    <text x="828" y="342" font-size="14" fill="#162a41" text-anchor="middle">поле 9</text>
+    <text x="828" y="373" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">D</text>
+    <rect x="876" y="317" rx="5" width="88" height="69" fill="#e1d4fb"/>
+    <text x="920" y="342" font-size="14" fill="#162a41" text-anchor="middle">поле 10</text>
+    <text x="920" y="373" font-size="26" fill="#162a41" font-weight="bold" text-anchor="middle">D</text>
+    <path d="M785 391v6h178v-6" fill="none" stroke="#405365" stroke-width="2"/>
+    <text x="874" y="421" font-size="16" fill="#405365" font-weight="bold" text-anchor="middle">DD</text>
+    <text x="34" y="471" font-size="16" fill="#162a41">Показан порядок полей. Длительность десяти полей разная — 200 мс вверху и 166,83 мс внизу.</text>
+  </g>
+</svg>
