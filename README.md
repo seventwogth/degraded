@@ -1,12 +1,32 @@
 # Degraded
 
-**Degraded — проект модульного движка для моделирования искажений изображения и звука.** В нём можно будет собрать цепочку виртуальных устройств и проследить, как сигнал меняется при записи, передаче, копировании и воспроизведении.
+**Degraded — проект модульного движка для моделирования полного тракта изображения и звука.** В нём можно будет собрать цепочку виртуальных устройств и проследить, как сигнал формируется, записывается, передаётся и воспроизводится. У каждого устройства сначала проверяем штатную работу, затем исследуем искажения.
 
 Колебания скорости ленты меняют высоту звука. В телевизоре декодер может превратить мелкую серую решётку в цветной узор. Задача Degraded — воспроизвести причины таких эффектов, чтобы ими можно было управлять и измерять результат в любой точке цепочки.
 
-**Сейчас проект на стадии исследований.** Уже можно запустить эксперимент с видеосигналом PAL и сравнить реализации одного фильтра на C17 и NumPy. Общее ядро для сборки произвольных цепочек ещё предстоит разработать.
+**Работает первый прототип на C17.** Сигнальное ядро соединяет генераторы, смесители, задержки, RC-фильтры и измерительные щупы. PAL-приёмник сам находит строки и определяет чередование цветовой опоры. На вход можно подать тестовую таблицу, свой PNG или запись композитного сигнала.
 
-[Как устроен проект](docs/engine.md) · [План разработки](docs/plan.md) · [Карта исследований](docs/research/README.md) · [Библиотека источников](docs/sources/README.md)
+[Инструкция к прототипу](docs/prototype.md) · [Как устроен проект](docs/engine.md) · [План разработки](docs/plan.md) · [Карта исследований](docs/research/README.md) · [Библиотека источников](docs/sources/README.md)
+
+## Запустить приёмник
+
+Для Linux или macOS нужны компилятор C17, CMake 3.16 или новее и libpng 1.6 с заголовками. Выполните из корня проекта.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+(cd build && ctest --output-on-failure)
+./build/degraded
+./build/degraded --drop-burst 48 12 --out degraded-out/drop
+```
+
+Сравните `degraded-out/decoded.png` и `degraded-out/drop/decoded.png`. Во втором запуске кодер убрал 12 опорных пакетов, сохранив цвет в активной части каждой строки.
+
+![Серая полоса на месте пропуска опорных пакетов](docs/research/television/pal-02-drop.png)
+
+Серая полоса занимает **13 строк**. Когда опора возвращается, приёмник ждёт второй пакет, чтобы определить знак PAL. В `lines.csv` видно, на какой строке вернулся цвет, а в `scope.svg` можно сравнить напряжения на входах декодера и выделителя синхронизации.
+
+В [опытах PAL-02 и RC-01](docs/research/television/pal-02.md) показано, как меняется изображение при замене одного конденсатора. В [инструкции](docs/prototype.md) есть команды для своего PNG, повторного чтения записи и проверки по NumPy.
 
 ## Один сигнал, два изображения
 
@@ -22,7 +42,7 @@
 
 [Разбор эксперимента и измерения](docs/research/television/pal.md) · [Осциллограмма и спектр](docs/research/television/scope.svg) · [Исходный код](experiments/pal/pal.py)
 
-## Запустить PAL-01
+## Запустить независимый эксперимент PAL-01
 
 Для запуска в Linux или macOS понадобится Python 3.10 или новее. Выполните команды из корня репозитория.
 
@@ -57,13 +77,18 @@ python3 -m venv .venv
 
 В [художественных экспериментах](docs/engine.md#gallery) можно будет записать картинку на аудиокассету и восстановить её с повреждённой ленты или направить камеру на кинескоп и вернуть сигнал с камеры на тот же экран. В планах также [многократное копирование на бумаге](docs/engine.md#print), [дизеринг и ASCII](docs/engine.md#ascii), [сжатие и сбои цифрового видео](docs/engine.md#digital).
 
-Первая цель разработки — воспроизводимый расчёт сигнала с выводом в файл. Для ядра предложен **C17**, для эталонных расчётов и проверки моделей — **Python и NumPy**. В [сравнении реализаций фильтра PAL-01](experiments/pal-fir/README.md) приведены код, условия замера и результаты.
+Основной язык движка — **C (C17)**. На нём написаны [сигнальное ядро](include/degraded/signal.h) и [первый видеотракт](include/degraded/pal.h). Физические модели устройств будем развивать вплоть до отдельных электронных компонентов. **Python и NumPy** используем для независимых расчётов и проверки моделей. В [сравнении реализаций фильтра PAL-01](experiments/pal-fir/README.md) приведены код, условия замера и результаты.
 
 ## Что уже исследовано
 
 | Тема | Материалы |
 | --- | --- |
+| Схемы видеокамер | [Panasonic WV-3110 на видиконе](docs/research/camera/wv-3110.md) · [Sony Handycam и Panasonic VHS-C на ПЗС](docs/research/camera/camcorders.md) |
+| Камера, лента и экран | [Разметка Синдзюку](docs/research/camera/README.md) · [Объектив](docs/research/camera/optics.md) · [Видикон и цветная ПЗС](docs/research/camera/sensors.md) · [Резкость VHS](docs/research/magnetic/vhs-detail.md) · [Муар на ЭЛТ](docs/research/crt/beam.md#5-когда-решётка-экрана-создаёт-новую-деталь) |
+| [Художественная съёмка на VHS и цифровой компакт](docs/research/visual/README.md) | [Блики и полосы в LIPSTICK](docs/research/visual/lipstick.md) · [Появление букв в egobaby](docs/research/visual/egobaby.md) · [Опыты с ПЗС и титром в сигнале PAL](experiments/video-study/README.md) |
 | Аналоговое телевидение | [Сравнение NTSC, PAL и SECAM](docs/research/television/comparison.md) · [Синхронизация и цвет](docs/research/devices/sync-and-colour.md) · [Атлас видеоартефактов](docs/artifacts/video/atlas.md) |
+| Аналоговая электроника и камеры | [Нагрузка и цвет в видеотракте](docs/research/electronics/video.md) · [Плюмбикон и ПЗС](docs/research/electronics/cameras.md) · [Модели компонентов и SPICE](docs/research/electronics/models.md) |
+| От ленты до экрана 2УСЦТ | [Скачок фазы при смене головок](docs/research/magnetic/time-base.md) · [Две петли развёртки](docs/research/electronics/line-sync.md) · [Фильтр АРУ](docs/research/electronics/gain.md) |
 | Видеокассеты | [Как VHS записывает цвет](docs/research/magnetic/colour-recording.md) · [Воспроизведение и трекинг](docs/research/magnetic/vhs-playback.md) · [Две фонограммы VHS](docs/research/magnetic/vhs-audio.md) |
 | Магнитная запись и звук | [Намагничивание ленты](docs/research/magnetic/recording.md) · [Головки](docs/research/magnetic/heads.md) · [Детонация и износ](docs/research/magnetic/transport.md) · [Шумоподавление](docs/research/magnetic/noise.md) · [Атлас звуковых дефектов](docs/artifacts/audio/atlas.md) |
 | Кинескопы | [Приёмники 2УСЦТ и Sony](docs/research/crt/receivers.md) · [Луч, маска и разрешение](docs/research/crt/beam.md) · [Послесвечение и съёмка экрана](docs/research/crt/light.md) |
