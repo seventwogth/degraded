@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Degraded · Лента и трекинг</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#10151b;color:#f3f5f7;font:16px/1.45 system-ui,sans-serif}
+main{width:min(1110px,94vw);margin:22px auto}
+header,footer,.row{display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap}
+header,footer{font:14px/1.5 monospace;color:#abb8c8;border-bottom:1px solid #39424c;padding:0 0 12px}
+strong,a{color:#ffcb7f}
+h1{font-size:clamp(24px,3vw,35px);letter-spacing:-.035em;margin:16px 0;font-weight:600}
+section{display:grid;grid-template-columns:minmax(0,768px) minmax(280px,1fr);gap:26px}
+figure{margin:0;min-width:0}
+#picture{position:relative;aspect-ratio:4/3;overflow:hidden;touch-action:pan-y;cursor:ew-resize;border:1px solid #485463}
+video{display:block;position:absolute;inset:0;width:100%;height:100%}
+#clean{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+#divider{position:absolute;left:var(--split);top:0;height:100%;border-left:2px solid white}
+#divider:after{content:'↔';font-size:22px;position:absolute;left:-18px;top:47%;background:#fff;color:#171b20;border-radius:50%;width:34px;text-align:center;line-height:34px}
+.row{margin-top:9px}
+input{min-width:50px;flex:1;width:0;accent-color:#ffcb7f;cursor:pointer}
+button,select{border-radius:6px;border:1px solid #425263;color:inherit;font:inherit;padding:8px 13px;cursor:pointer;background:#1c2630}
+select{max-width:100%;padding:6px 9px}
+button:hover,select:hover{border-color:white}
+button[aria-pressed=true]{background:#ffcb7f;color:#111920;border-color:#ffcb7f}
+#mode{display:grid;gap:8px;margin:9px 0 20px}
+#mode button{text-align:left;padding:12px 16px}
+.label,small{font:14px/1.5 monospace;color:#b4c0ce}
+.label{letter-spacing:.075em;text-transform:uppercase}
+p{margin:6px 0 18px;color:#c7d2dc;line-height:1.5}
+#position{min-width:80px;text-align:right}
+#referenceRow{justify-content:flex-start}
+#rightName{margin-left:auto;color:#ffcb7f}
+#mode{margin-bottom:14px}
+#mode button{padding:10px 13px}
+footer{border-bottom:none;border-top:1px solid #39424c;padding:12px 0;margin-top:20px;font-size:13px}
+[hidden]{display:none}
+@media(max-width:830px){section{grid-template-columns:1fr;gap:20px}#mode{grid-template-columns:1fr 1fr}#mode button{padding:9px 10px}body{font-size:15px}.row{gap:6px}button{padding:7px 9px}}
+</style>
+<main>
+<header><strong id="brand">DEGRADED　/　VHS</strong><span>PAL 625/50　·　24 МГц</span></header>
+<h1 id="heading">Как лента меняет изображение</h1>
+<section>
+<figure>
+<div id="picture" style="--split:50%">
+<video muted playsinline loop id="tape" aria-label="Вариант справа"></video>
+<video muted playsinline loop id="clean" aria-label="Исходный вариант"></video>
+<div id="divider"></div>
+</div>
+<div class="row" id="referenceRow"><label for="reference" class="label">Слева</label><select id="reference"></select><small id="rightName"></small></div>
+<div class="row"><input type="range" id="split" aria-label="Граница сравнения" min="0" max="100" value="50"></div>
+<div class="row"><button id="play">Пауза</button><button id="step" aria-label="Вперёд на кадр">+1 кадр</button><input type="range" min="0" value="0" id="seek" aria-label="Номер кадра"><small id="position"></small></div>
+</figure>
+<aside>
+<div class="label">Справа</div>
+<div id="mode"></div>
+<div class="label">Что меняется</div>
+<p id="hint" aria-live="polite"></p>
+<div id="meter" hidden>
+<div class="label">Средняя разница на кадре</div>
+<p><strong id="mae"></strong> <small>из 255 · RGB до сжатия</small></p>
+</div>
+<div class="label">Как сравнить</div>
+<p>Перетащите границу по изображению. На паузе можно менять оба варианта, сохраняя кадр. Чтобы увидеть один вариант целиком, сдвиньте границу до края.</p>
+</aside>
+</section>
+<footer><span id="duration"></span>
+<span hidden id="tokyo"><a href="https://commons.wikimedia.org/wiki/File:First_nights_in_Tokyo.webm">First nights in Tokyo</a> · Guillaume J. Lauzier · <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a> · <span id="timecode"></span>, кадрирование, без звука, обработка в Degraded</span>
+<span hidden id="credit"><a href="https://commons.wikimedia.org/wiki/File:Green_and_yellow_taxi_at_night_in_Yasukuni-dori_Avenue,_Shinjuku,_Tokyo.jpg">Фото Basile Morin</a> и обработанные версии · <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a></span></footer>
+</main>
+<script>
+const clips=/*CLIPS*/{};
+const el=id=>document.getElementById(id);
+const tape=el('tape'), clean=el('clean'), seek=el('seek'), split=el('split');
+const meta=/*META*/{};
+const reference=el('reference'), frames=meta.frames;
+const labels={
+ sensor:'Вход на ПЗС',lens:'Объектив · 3 м',focus:'Фокус на 16 см',native:'Исходная частота',
+ late:'Прежний вход',control:'RGB до уменьшения',
+ original:'Прежняя VHS',pal:'Чистый PAL',sp:'VHS SP',worn:'Затёртая кассета',repair:'Компенсация выпадений',
+ tracking:'Срыв трекинга',camera:'Камера без VHS',ccd:'ПЗС + затёртая кассета',difference:'Разница ×16'
+};
+const notes={
+ lens:'Сцена и фокус на расстоянии 3 м. Свет проходит через объектив 4,1 мм при f/2. Посмотрите на яркие огни, резкость вывесок и свет в углах. Выдержка каждого поля 20 мс.',
+ focus:'Сцена остаётся в 3 м от объектива. Фокус переведён на 16 см. Сравните размер огней и масштаб изображения с вариантом «Объектив · 3 м».',
+ native:'Фокус 3 м. Каждый исходный кадр светится до следующего. Выдержка поля 20 мс может захватить части двух кадров. На движении видны разные моменты съёмки в соседних строках.',
+ sp:'Цвет слегка запаздывает за яркостью. Тонкие штрихи становятся мягче. Внизу заметен переход между головками.',
+ camera:'Камера получает исходное разрешение. Вокруг огней рассеивается свет, а яркие точки засвечивают столбцы ПЗС. Сравните с чистым PAL.',
+ difference:'Карта показывает разницу между прежним и ранним входом независимо от выбора слева. Разность каждого канала взята по модулю и усилена в 16 раз до сжатия видео.',
+ ccd:'Засветка возникает до записи. Сравните с затёртой кассетой, чтобы увидеть действие камеры. Повреждения ленты совпадают.',
+ worn:'В участках слабого контакта усиливается шум. За резкими перепадами яркости остаются следы, а повреждения ленты затрагивают соседние строки.',
+ repair:'Пропавшие участки заменены сигналом двумя строками ранее. Выберите слева затёртую кассету и остановитесь на коротком штрихе.',
+ tracking:'Головка уходит с дорожки. Вместе меняются шум, цвет и положение контуров. Сравните с затёртой кассетой на том же кадре.'
+};
+let running=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+let current=0,mode=meta.lensTest?'lens':meta.cameraTest?'camera':'worn';
+seek.max=frames-1;
+el('duration').textContent=2*frames+' полей · '+(frames/25).toLocaleString('ru')+' с по кругу · 25 кадров/с';
+el('credit').hidden=!meta.photo;
+if(meta.tokyo){
+ el('tokyo').hidden=false;
+ el('timecode').textContent=meta.start+'–'+(meta.start+frames/25)+' с';
+ el('heading').textContent='Ночной Токио на VHS';
+}
+if(meta.cameraTest){
+ document.title='Degraded · Вход камеры';
+ el('brand').textContent='DEGRADED　/　КАМЕРА';
+ el('heading').textContent='Когда уменьшать изображение?';
+ labels.camera='Ранний вход';
+ notes.camera='Слева FFmpeg уменьшает кадр до 768 × 576. Справа камера переводит исходные пиксели в линейный свет и собирает его сразу на сетке ПЗС. Обе записи прошли через PAL без VHS.';
+}
+if(meta.lensTest){
+ document.title='Degraded · Оптика и выдержка';
+ el('brand').textContent='DEGRADED　/　ОПТИКА';
+ el('heading').textContent='От светящейся сцены до матрицы';
+}
+for(const key in labels){
+ if(!clips[key]) continue;
+ if(['original','pal','camera','worn','late','control','sensor','lens'].includes(key))reference.add(new Option(labels[key],key));
+ if(!notes[key])continue;
+ const b=document.createElement('button');
+ b.textContent=labels[key];b.value=key;
+ b.onclick=()=>{mode=key;choose()};
+ el('mode').append(b);
+}
+clean.muted=tape.muted=true;
+function updateSplit(){
+ el('picture').style.setProperty('--split',split.value+'%');
+ el('divider').hidden=split.value==='0'||split.value==='100';
+}
+split.oninput=updateSplit;
+function move(e){
+ const rect=el('picture').getBoundingClientRect();
+ split.value=100*(e.clientX-rect.left)/rect.width;
+ updateSplit();
+}
+el('picture').onpointerdown=e=>{el('picture').setPointerCapture(e.pointerId);move(e)};
+el('picture').onpointermove=e=>{if(el('picture').hasPointerCapture(e.pointerId))move(e)};
+function show(n){
+ current=n%frames;seek.value=current;
+ el('position').textContent=String(current+1).padStart(String(frames).length,'0')+' / '+frames;
+ if(meta.mae){
+  const key=mode==='difference'?'late/camera':reference.value+'/'+mode;
+  el('meter').hidden=false;
+  el('mae').textContent=(meta.mae[key]?.[current]??0).toFixed(2).replace('.',',');
+ }
+}
+function position(n){
+ show(n);
+ clean.currentTime=tape.currentTime=(current+.25)/25;
+}
+function play(on){
+ running=on;
+ el('play').textContent=on?'Пауза':'Пуск';
+ for(const v of [clean,tape]){
+  if(on)v.play().catch(e=>{if(e.name!=='AbortError')play(false)});
+  else v.pause();
+ }
+}
+function choose(){
+ for(const b of el('mode').children)b.setAttribute('aria-pressed',String(mode===b.value));
+ el('rightName').textContent=labels[mode];
+ el('hint').textContent=reference.value==='original'&&mode==='worn'
+  ? 'Обе версии читают одну запись PAL. Сравните цветной шум в тенях, боковые края кадра и короткие выпадения на ленте.'
+  : notes[mode];
+ if(meta.cameraTest&&mode==='camera'){
+  if(reference.value==='control')el('hint').textContent='Обе ветки получают RGB в исходном разрешении. Слева FFmpeg усредняет значения RGB до перевода в линейный свет. Справа камера усредняет сам свет на площади каждого элемента ПЗС.';
+  if(reference.value==='camera')el('hint').textContent='С обеих сторон показан один и тот же ранний вход. Выберите другой вариант слева для сравнения.';
+ }
+ if(meta.lensTest&&mode===reference.value)el('hint').textContent='С обеих сторон один объектив. Выберите справа другой режим для сравнения фокусировки или времени экспозиции.';
+ function ready(){
+  if(clean.readyState<1||tape.readyState<1)return;
+  position(current);play(running);
+ }
+ for(const [v,key] of [[clean,reference.value],[tape,mode]]){
+  v.pause();
+  v.onloadedmetadata=ready;
+  if(v.dataset.key!==key){
+   v.dataset.key=key;
+   v.src=clips[key];
+  }
+ }
+ ready();
+}
+function tick(){
+ if(running&&!tape.paused){
+  show(Math.min(frames-1,Math.floor(tape.currentTime*25)));
+  if(!clean.seeking&&Math.abs(clean.currentTime-tape.currentTime)>.045)clean.currentTime=tape.currentTime;
+ }
+ requestAnimationFrame(tick);
+}
+reference.onchange=choose;
+el('play').onclick=()=>{play(!running);if(!running)position(current)};
+el('step').onclick=()=>{play(false);position(current+1)};
+seek.oninput=()=>{play(false);position(Number(seek.value))};
+show(0);choose();tick();
+</script>
+</html>

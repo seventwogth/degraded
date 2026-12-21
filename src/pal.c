@@ -1,4 +1,5 @@
 #include "degraded/pal.h"
+#include "pal625.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -33,17 +34,8 @@ static void setup(filters *f) {
     design(f->mono,2e6);
 }
 
-// Centred offline FIR with edge extension, as in experiments/pal-fir.
-// Copying the whole input to scratch permits in-place filtering of one line.
-static void filter(double *restrict row,const double *restrict h,double *restrict scratch) {
-    for (int i=0;i<RADIUS;++i) {
-        scratch[i]=row[0];
-        scratch[RADIUS+W+i]=row[W-1];
-    }
-    memcpy(scratch+RADIUS,row,W*sizeof(double));
-    memset(row,0,W*sizeof(double));
-    for (int j=0;j<TAPS;++j)
-        for (int i=0;i<W;++i) row[i]+=scratch[i+j]*h[TAPS-1-j];
+static void filter(double *row,const double *h,double *scratch) {
+    pal625_filter(row,h,scratch,RADIUS,false);
 }
 
 struct dg_pal_encoder { filters f; };
@@ -58,6 +50,15 @@ void dg_pal_encoder_destroy(dg_pal_encoder *e) { free(e); }
 
 void dg_pal_encode(dg_pal_encoder *e,uint64_t index,bool burst,
                    const double rgb[DG_PAL_RGB], double out[DG_PAL_H]) {
+    // 283.7516 cycles/H. Both oscillator phase and PAL switch repeat after 2500 H.
+    int base=(int)(index%DG_PAL_CYCLE)*H;
+    int sign=index%2 ? -1 : 1;
+    memset(out,0,H*sizeof(double));
+    for (int i=0;i<SYNC;++i) out[i]=-0.3;
+    if (burst)
+        for (int i=BURST;i<BURST_END;++i)
+            out[i]=0.15*sin(omega*(base+i)+sign*3*pi/4);
+    if (!rgb) return;
     filters *f=&e->f;
     for (int i=0;i<W;++i) {
         double red=rgb[3*i],green=rgb[3*i+1],blue=rgb[3*i+2];
@@ -69,27 +70,28 @@ void dg_pal_encode(dg_pal_encoder *e,uint64_t index,bool burst,
     filter(f->y,f->luma,f->scratch);
     filter(f->u,f->chroma,f->scratch);
     filter(f->v,f->chroma,f->scratch);
-    // 283.7516 cycles/H. Both oscillator phase and PAL switch repeat after 2500 H.
-    int base=(int)(index%2500)*H;
-    int sign=index%2 ? -1 : 1;
-    memset(out,0,H*sizeof(double));
-    for (int i=0;i<SYNC;++i) out[i]=-0.3;
-    if (burst)
-        for (int i=BURST;i<BURST_END;++i)
-            out[i]=0.15*sin(omega*(base+i)+sign*3*pi/4);
     for (int i=0;i<W;++i) {
         double p=omega*(base+ACTIVE+i);
         out[ACTIVE+i]=0.7*(f->y[i]+f->u[i]*sin(p)+sign*f->v[i]*cos(p));
     }
 }
 
+typedef struct {
+    uint64_t origin,pulse;
+    unsigned field;
+    double phase,horizontal,frequency,vertical,roll,colour,load;
+} flywheel;
+
 struct dg_pal_receiver {
     filters f;
     unsigned lag;
+    bool hold;
     struct {
         uint64_t n,fall,start,previous;
         bool low,pending,strong;
         double last_phase;
+        field_clock vertical;
+        flywheel wheel;
     } clock;
     double ring[H];
     double s[W],c[W];
@@ -111,6 +113,11 @@ void dg_pal_receiver_destroy(dg_pal_receiver *r) { free(r); }
 void dg_pal_receiver_reset(dg_pal_receiver *r) {
     // Each candidate must receive a complete burst and active area before decode.
     memset(&r->clock,0,sizeof r->clock);
+}
+
+void dg_pal_receiver_flywheel(dg_pal_receiver *r,bool enabled) {
+    r->hold=enabled;
+    dg_pal_receiver_reset(r);
 }
 
 static double at(const dg_pal_receiver *r,unsigned j) {
@@ -138,6 +145,61 @@ static uint8_t byte(double x) {
     return (uint8_t)nearbyint(255*fmax(0,fmin(1,x)));
 }
 
+// After the first identified colour field, keep time through missed
+// pulses. The nominal sample grid stays fixed for the recorder. Observed
+// sync edges discipline the beam separately, including during recovery.
+static void sweep(dg_pal_receiver *r) {
+    dg_pal_line *l=&r->line;
+    flywheel *w=&r->clock.wheel;
+    field_clock *v=&r->clock.vertical;
+    if (!w->field) {
+        pal625_label(v,l,omega);
+        if (!l->field) return;
+        w->field=l->field;
+        w->origin=l->origin;
+        w->phase=l->phase_rad;
+        w->colour=1;
+        w->load=.12;
+    }
+    if (l->start-w->origin>=DG_PAL_FIELD) {
+        w->origin+=DG_PAL_FIELD;
+        w->field=w->field%8+1;
+        w->phase=remainder(w->phase+3*pi/4,2*pi);
+    }
+    l->origin=w->origin;
+    l->field=w->field;
+    l->phase_rad=w->phase;
+    l->number=(w->field%2 ? 1 : 314)+(unsigned)((l->start-w->origin)/H);
+    // Horizontal sync reappears during vertical blanking, before the
+    // picture. Let the oscillator pull in on these pulses as well.
+    double edge=w->pulse<l->start ? -(double)(l->start-w->pulse) : (double)(w->pulse-l->start);
+    l->h_sync=fabs(edge)<=35;
+    if (l->h_sync) {
+        double err=edge-w->horizontal;
+        w->frequency=.9*w->frequency+.014*err;
+        w->horizontal+=.22*err+w->frequency;
+    } else {
+        w->frequency+=.06*(.61-w->frequency);
+        w->horizontal+=w->frequency;
+    }
+    w->horizontal=remainder(w->horizontal,H);
+    int row=dg_pal625_row(l->number-1);
+    if (row<0) return;
+    l->v_sync=v->aligned && v->origin==w->origin;
+    if (row<2) {
+        // A missed vertical group lets the free-running oscillator drift.
+        // On return, pull in along the shorter arc of the 625-row raster.
+        w->roll=l->v_sync ? .28*w->roll : .72*w->roll+5.6;
+        w->vertical=remainder((l->v_sync ? .58 : 1)*w->vertical+w->roll,625);
+    }
+    l->h_error=w->horizontal;
+    l->v_error=w->vertical;
+    // Kill colour immediately on a missing reference. Bring the gain
+    // back gradually once consecutive bursts agree on the PAL switch.
+    w->colour+=l->sign ? .018*(1-w->colour) : -.26*w->colour;
+    l->saturation=l->sign ? w->colour : 0;
+}
+
 static void decode_line(dg_pal_receiver *r) {
     dg_pal_line *line=&r->line;
     line->start=r->clock.start;
@@ -156,10 +218,14 @@ static void decode_line(dg_pal_receiver *r) {
     line->sign=sign;
     line->state=sign ? DG_PAL_COLOR : strong ? DG_PAL_ACQUIRING : DG_PAL_NO_BURST;
 
+    if (r->hold) sweep(r);
+    else pal625_label(&r->clock.vertical,line,omega);
+    int left,right;
+    pal625_window(line->number,&left,&right);
     filters *f=&r->f;
     double phase=line->burst_rad-sign*3*pi/4;
     for (int j=0;j<W;++j) {
-        f->y[j]=(at(r,ACTIVE+j)-dc)/0.7;
+        f->y[j]=j>=left && j<right ? (at(r,ACTIVE+j)-dc)/0.7 : 0;
         if (sign) {
             double p=omega*(ACTIVE+j)+phase;
             r->s[j]=sin(p);
@@ -169,16 +235,34 @@ static void decode_line(dg_pal_receiver *r) {
         }
     }
     if (sign) {
-        filter(f->u,f->chroma,f->scratch);
-        filter(f->v,f->chroma,f->scratch);
+        pal625_filter(f->u,f->chroma,f->scratch,RADIUS,line->field!=0);
+        pal625_filter(f->v,f->chroma,f->scratch,RADIUS,line->field!=0);
         for (int j=0;j<W;++j)
             f->y[j]-=f->u[j]*r->s[j]+f->v[j]*r->c[j];
     }
     filter(f->y,sign ? f->luma : f->mono,f->scratch);
+    double saturation=1;
+    if (r->hold && line->field && dg_pal625_row(line->number-1)>=0) {
+        saturation=line->saturation;
+        // A slow supply sags as the beam draws more current. Estimate
+        // load from linearised luma and let the raster grow about centre.
+        double load=0;
+        for (int j=left;j<right;++j) {
+            double y=fmax(0,fmin(1,f->y[j]));
+            load+=y*y;
+        }
+        flywheel *w=&r->clock.wheel;
+        w->load+=.004*(load/(right-left)-w->load);
+        line->expansion=.043*(w->load-.12);
+    }
     for (int j=0;j<W;++j) {
+        if (j<left || j>=right) {
+            memset(line->rgb+3*j,0,3);
+            continue;
+        }
         double y=f->y[j];
-        double red=sign ? y+f->v[j]/0.877 : y;
-        double blue=sign ? y+f->u[j]/0.493 : y;
+        double red=sign ? y+saturation*f->v[j]/0.877 : y;
+        double blue=sign ? y+saturation*f->u[j]/0.493 : y;
         double green=sign ? (y-0.299*red-0.114*blue)/0.587 : y;
         line->rgb[3*j]=byte(red);
         line->rgb[3*j+1]=byte(green);
@@ -197,11 +281,13 @@ bool dg_pal_decode(dg_pal_receiver *r,const double *video,const double *sync,
         r->ring[n%H]=video[i];
         bool low=sync[i]<-0.15;
         if (low && !r->clock.low) r->clock.fall=n;
-        if (!low && r->clock.low && !r->clock.pending && r->clock.fall>=r->lag) {
+        if (!low && r->clock.low && r->clock.fall>=r->lag) {
             uint64_t width=n-r->clock.fall;
             uint64_t start=r->clock.fall-r->lag;
+            pal625_pulse(&r->clock.vertical,start,width);
+            if (r->hold && width>=SYNC-8 && width<=SYNC+8) r->clock.wheel.pulse=start;
             // Reject a shortened startup pulse. An echo can lengthen a full pulse.
-            if (width>=SYNC-4 && width<=SYNC+4 && (start>=12 || width>=SYNC)) {
+            if (!r->clock.pending && width>=SYNC-4 && width<=SYNC+4 && (start>=12 || width>=SYNC)) {
                 r->clock.start=start;
                 r->clock.pending=true;
             }
@@ -209,7 +295,8 @@ bool dg_pal_decode(dg_pal_receiver *r,const double *video,const double *sync,
         r->clock.low=low;
         if (r->clock.pending && n-r->clock.start==ACTIVE+W-1) {
             decode_line(r);
-            r->clock.pending=false;
+            r->clock.pending=r->clock.wheel.field && r->clock.start<=UINT64_MAX-H;
+            if (r->clock.pending) r->clock.start+=H;
             if (!sink(context,&r->line)) return false;
         }
     }

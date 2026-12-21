@@ -5,30 +5,48 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Ordinary active lines of the PAL-01 fixture. No field or vertical blanking.
+// Common sampling grid for the PAL-01 line fixture and PAL-03 (625/50).
 enum {
     DG_PAL_RATE = 24000000,
     DG_PAL_H = 1536,
     DG_PAL_WIDTH = 1248,
     DG_PAL_RGB = DG_PAL_WIDTH * 3,
+    DG_PAL_ROWS = 576,
+    DG_PAL_FIELD = 480000,
+    DG_PAL_CYCLE = 2500, // whole lines
     DG_PAL_MAX_LAG = 35
 };
 
 typedef struct dg_pal_encoder dg_pal_encoder;
 dg_pal_encoder *dg_pal_encoder_create(void);
 void dg_pal_encoder_destroy(dg_pal_encoder *encoder);
-// Non-overlapping interleaved R'G'B' in [0,1] and output in volts.
+// Non-overlapping interleaved R'G'B' in [0,1] (NULL for black) and output in volts.
 // Index from zero determines transmitter phase. No index is sent to the receiver.
 void dg_pal_encode(dg_pal_encoder *encoder, uint64_t index, bool burst,
                    const double rgb[DG_PAL_RGB], double output[DG_PAL_H]);
 
+// Index 0 starts on line 1 of colour field 1. Half-lines share an output
+// buffer. Return the source row in the woven frame, or -1 during blanking.
+int dg_pal625_row(uint64_t index);
+void dg_pal625_encode(dg_pal_encoder *encoder, uint64_t index,
+                      const double rgb[DG_PAL_RGB], double output[DG_PAL_H]);
+
 typedef enum { DG_PAL_NO_BURST, DG_PAL_ACQUIRING, DG_PAL_COLOR } dg_pal_state;
 typedef struct {
     uint64_t start;
+    // Set after vertical and colour acquisition. field=0 means unidentified.
+    // origin: first broad pulse. phase_rad: extrapolated U phase there.
+    uint64_t origin;
+    unsigned field, number; // 1..8, 1..625
+    double phase_rad;
     double burst_v, burst_rad;
     int sign;
     dg_pal_state state;
     uint8_t rgb[DG_PAL_RGB];
+    // Optional flywheel receiver. Timing corrections drive the CRT beam.
+    bool h_sync,v_sync;
+    double h_error,v_error; // samples and raster rows
+    double expansion,saturation; // relative raster growth, colour recovery gain
 } dg_pal_line;
 
 typedef struct dg_pal_receiver dg_pal_receiver;
@@ -36,6 +54,8 @@ typedef struct dg_pal_receiver dg_pal_receiver;
 dg_pal_receiver *dg_pal_receiver_create(unsigned sync_lag);
 void dg_pal_receiver_destroy(dg_pal_receiver *receiver);
 void dg_pal_receiver_reset(dg_pal_receiver *receiver);
+// Enable a free-running raster after initial PAL-03 acquisition. Resets lock.
+void dg_pal_receiver_flywheel(dg_pal_receiver *receiver,bool enabled);
 
 // Supply finite, contiguous voltages at DG_PAL_RATE. Both channels start at
 // the same sample. Called synchronously with a borrowed line. Return false to stop.

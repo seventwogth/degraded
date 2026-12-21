@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Degraded · PAL-03</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0;background:#10151b;color:#ecf0f5;font:16px/1.5 system-ui,sans-serif }
+main { width:min(1120px,94vw); margin:24px auto }
+header,nav,footer { display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap }
+header { border-bottom:1px solid #36404a;padding-bottom:14px;color:#a0afbe;letter-spacing:.08em;font:14px monospace }
+strong { color:#ffcb7f }
+h1 { font-size:clamp(24px,3vw,36px);font-weight:600;letter-spacing:-.035em;margin:20px 0 }
+section { display:grid;grid-template-columns:minmax(0,768px) minmax(280px,1fr);gap:28px }
+figure { margin:0;min-width:0 }
+#frame { display:block;aspect-ratio:4/3;width:100%;cursor:crosshair }
+#frame,canvas { border:1px solid #45505c; background:#090d12 }
+aside { display:flex;flex-direction:column;gap:15px }
+label,.label { font:13px monospace;letter-spacing:.07em;text-transform:uppercase;color:#b2c2d1 }
+.group { display:flex;gap:5px;flex-wrap:wrap;margin-top:7px }
+button { color:inherit;font:inherit;border:1px solid #404c59;border-radius:5px;background:#1b232c;cursor:pointer;padding:6px 10px }
+button:hover { border-color:#fff }
+button[aria-pressed=true] { color:#182128;background:#ffcb7f;border-color:#ffcb7f }
+p { margin:0;color:#c1cedb;font-size:15px }
+canvas { width:100%;display:block;margin:7px 0 0;image-rendering:pixelated }
+footer { border-top:1px solid #36404a;margin-top:24px;padding-top:14px;color:#a0afbe;font-size:13px }
+a { color:#e7c79a }
+small { font-size:13px; color:#abb8c8 }
+[hidden] { display:none }
+@media(max-width:810px) { section { display:flex;flex-direction:column;gap:14px } main {margin:14px auto} h1 {margin:12px 0} aside {gap:12px} button {font-size:14px} }
+</style>
+<main>
+<header><strong>DEGRADED　/　PAL-03</strong><span>625/50　·　24 МГц　·　160 мс</span></header>
+<h1>Два поля одного кадра</h1>
+<section>
+<figure><img width="768" id="frame" alt="Результат приёма PAL">
+<small>Нажмите на изображение, чтобы рассмотреть участок крупнее.</small></figure>
+<aside>
+<div><span class="label">Источник</span><div class="group" id="sources"></div></div>
+<div><span class="label">Вывод</span><div class="group" id="views"></div></div>
+<div id="timing"><span class="label">Выдержка · затухание 1 мс</span><div class="group" id="times"></div></div>
+<p id="hint" aria-live="polite"></p>
+<div><span class="label" id="pos">Фрагмент</span><canvas width="320" height="152" id="zoom"></canvas></div>
+</aside>
+</section>
+<footer><span>Модель C17　·　8 полей　·　3 840 000 отсчётов</span>
+<span hidden id="credit"><a href="https://commons.wikimedia.org/wiki/File:Green_and_yellow_taxi_at_night_in_Yasukuni-dori_Avenue,_Shinjuku,_Tokyo.jpg">Синдзюку, Basile Morin</a> · фото и обработанные версии <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a></span></footer>
+</main>
+<script>
+const images=/*IMAGES*/{};
+const el=id=>document.getElementById(id);
+let source='50i', view='crt', time='crt', x=328, y=240;
+const frame=el('frame'), zoom=el('zoom').getContext('2d');
+const views={crt:'Кинескоп',quantized:'4 тона',bayer:'Bayer',floyd:'Floyd–Steinberg',ascii:'ASCII'};
+const info={
+ '50i':'Диагональ сдвигается каждые 20 мс. На её границах видны зубцы от двух моментов съёмки.',
+ '25p':'Оба поля взяты из одного кадра. Сравните границу диагонали с режимом 50i.',
+ 'Синдзюку':'Статический снимок. Сравните тонкие штрихи вывесок и наклонную разметку.',
+ quantized:'Четыре уровня яркости. На градиенте видны границы ступеней.',
+ bayer:'Матрица порогов 4 × 4 задаёт повторяющийся рисунок.',
+ floyd:'Ошибка яркости передаётся соседям справа и в следующей строке.',
+ ascii:'Ячейки 8 × 16. Подбор символа учитывает и среднюю яркость, и форму контура.'
+};
+function detail(){
+ const l=Math.max(0,Math.min(x-40,688)), t=Math.max(0,Math.min(y-19,538));
+ zoom.imageSmoothingEnabled=false;
+ zoom.drawImage(frame,l,t,80,38,0,0,320,152);
+ el('pos').textContent='Фрагмент　·　'+x+' × '+y;
+}
+function update(){
+ for(const [id,value] of [['sources',source],['views',view],['times',time]])
+  for(const b of el(id).children)b.setAttribute('aria-pressed',String(b.value===value));
+ el('timing').hidden=view!=='crt';
+ el('hint').textContent=view!=='crt'?info[view]:time==='crt'?info[source]:
+ 'Затвор закрывается в конце восьмого поля. Чем короче выдержка, тем меньше строк успевает осветить луч.';
+ frame.alt=source+' · '+views[view];
+ frame.src=images[source][view==='crt'?time.replace('ms',''):view];
+}
+function choices(id,items,select){
+ for(const [key,label] of Object.entries(items)){
+  const b=document.createElement('button'); b.value=key;b.textContent=label;
+  b.onclick=()=>{select(key);update()};el(id).appendChild(b);
+ }
+}
+choices('sources',Object.fromEntries(Object.keys(images).map(k=>[k,k])),s=>{source=s});
+choices('views',views,s=>{view=s});
+choices('times',{crt:'40 мс',ms20:'20 мс',ms10:'10 мс'},s=>{time=s});
+el('credit').hidden=!images['Синдзюку'];
+frame.onload=detail;
+frame.onclick=e=>{
+ const rect=frame.getBoundingClientRect();
+ x=Math.min(767,Math.floor((e.clientX-rect.left)*768/rect.width));
+ y=Math.min(575,Math.floor((e.clientY-rect.top)*576/rect.height));detail()
+};
+update();
+</script>
+</html>

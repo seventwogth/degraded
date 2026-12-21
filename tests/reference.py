@@ -171,6 +171,25 @@ class Reference(unittest.TestCase):
         changed = self.render("different", *opts[:-1], "763")
         self.assertNotEqual(rows(changed), rows(out))
 
+    def test_shinjuku_sampling(self):
+        # The original PAL-02 photograph path. Fractional crop and row
+        # centres distinguish it from both area averaging and nearest pixel.
+        height, width = 1093, 1499
+        src = np.random.default_rng(13).integers(0, 256, (height,width,3), dtype=np.uint8)
+        path = self.root / "detail.png"
+        Image.fromarray(src).save(path)
+        out = self.render("detail", "--image", path)
+        crop = height * 4/3
+        x = (width-crop)/2 + (np.arange(pal.WIDTH)+.5)*crop/pal.WIDTH - .5
+        y = (np.arange(pal.HEIGHT)+.5)*height/pal.HEIGHT - .5
+        left, top = x.astype(int), y.astype(int)[:,None]
+        fx, fy = (x%1)[:,None], (y%1)[:,None,None]
+        def row(j):
+            return src[j,left]*(1-fx) + src[j,left+1]*fx
+        expected = pal.encode(((1-fy)*row(top) + fy*row(top+1))/255)
+        actual = np.fromfile(out/"cvbs.f32", "<f4").reshape(expected.shape)
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-7)
+
     def test_png_and_echo(self):
         path = self.root / "one.png"
         Image.new("RGB", (1, 1), (255, 0, 0)).save(path)

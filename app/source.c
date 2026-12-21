@@ -90,24 +90,16 @@ error:
     return NULL;
 }
 
-static void image_row(const png_image *img,const uint8_t *data,unsigned row,double *rgb) {
-    // Centre-crop to 4:3 before sampling the non-square PAL-01 grid.
-    double w=img->width,h=img->height;
+void image_row(const uint8_t *data,unsigned width,unsigned height,int row,double *rgb) {
+    double w=width,h=height;
     double cw=fmin(w,h*4/3), ch=fmin(h,w*3/4);
-    double y=(h-ch)/2+(row+0.5)*ch/DEMO_LINES-0.5;
-    y=fmin(h-1,fmax(0,y));
-    size_t top=(size_t)y, bottom=top+1<img->height ? top+1 : top;
-    double fy=y-top;
+    sample_point y=sample_at(height,ch,row,DEMO_LINES);
+    const uint8_t *a=data+3*y.a*width,*b=data+3*y.b*width;
     for (int j=0;j<DG_PAL_WIDTH;++j) {
-        double x=(w-cw)/2+(j+0.5)*cw/DG_PAL_WIDTH-0.5;
-        x=fmin(w-1,fmax(0,x));
-        size_t left=(size_t)x, right=left+1<img->width ? left+1 : left;
-        double fx=x-left;
+        sample_point x=sample_at(width,cw,j,DG_PAL_WIDTH);
         for (int c=0;c<3;++c) {
-            const uint8_t *a=data+3*top*img->width+c,*b=data+3*bottom*img->width+c;
-            double v0=(1-fx)*a[3*left]+fx*a[3*right];
-            double v1=(1-fx)*b[3*left]+fx*b[3*right];
-            rgb[3*j+c]=((1-fy)*v0+fy*v1)/255;
+            size_t l=3*x.a+c,r=3*x.b+c;
+            rgb[3*j+c]=interpolate(x,y,a[l],a[r],b[l],b[r])/255;
         }
     }
 }
@@ -136,7 +128,7 @@ double *generate(const char *image_path,unsigned drop_first,unsigned drop_count)
     if (encoder && signal) {
         double rgb[DG_PAL_RGB];
         for (unsigned row=0;row<DEMO_LINES;++row) {
-            if (data) image_row(&image,data,row,rgb);
+            if (data) image_row(data,image.width,image.height,row,rgb);
             else pattern(row,rgb);
             bool burst=row<drop_first || row>=drop_first+drop_count;
             double *out=signal+row*DG_PAL_H;
@@ -150,5 +142,118 @@ double *generate(const char *image_path,unsigned drop_first,unsigned drop_count)
     }
     dg_pal_encoder_destroy(encoder);
     free(data);
+    return signal;
+}
+
+// The fixed image is sampled once for all fields.
+static double *photo625(const char *path,const camera_settings *settings) {
+    png_image image={.version=PNG_IMAGE_VERSION};
+    uint8_t *data=read_png(path,&image);
+    if (!data) return NULL;
+    if (settings->camcorder) {
+        double *photo=camera_photo(data,image.width,image.height,settings);
+        free(data);
+        return photo;
+    }
+    double *photo=malloc(DEMO_LINES*DG_PAL_RGB*sizeof(double));
+    for (int j=0;photo && j<DEMO_LINES;++j)
+        image_row(data,image.width,image.height,j,photo+j*DG_PAL_RGB);
+    free(data);
+    return photo;
+}
+
+static bool title_pixel(int x,int y) {
+    // PAL 03. Five columns per glyph, most significant bit on the left.
+    static const unsigned letters[][7]={
+        {30,17,17,30,16,16,16},{14,17,17,31,17,17,17},{16,16,16,16,16,16,31},
+        {0},{14,17,19,21,25,17,14},{30,1,1,14,1,1,30}
+    };
+    if (x<96 || x>=96+36*10 || y<64 || y>=64+7*6) return false;
+    int i=(x-96)/10;
+    return (letters[i/6][(y-64)/6] & (32u>>(i%6)))!=0;
+}
+
+static void motion_row(int y,int tick,bool title,double *rgb) {
+    // 16 samples per 20 ms. The background, scales and title stay fixed.
+    for (int x=0;x<DG_PAL_WIDTH;++x) {
+        double *p=rgb+3*x;
+        double u=(x+.5)*8/13, v=y+.5;
+        double g=(fmod(u,48)<1 || y%48==0) ? .065 : 0;
+        p[0]=.055+g; p[1]=.105+.08*u/768+g; p[2]=.18+.09*u/768+g;
+        double d=hypot(u-487,v-259);
+        if (d<177 && (v<260 || fmod(v-260,16)>1+(v-260)/14)) {
+            double h=(v-82)/354;
+            p[0]=.98-.25*h; p[1]=.79-.6*h; p[2]=.32+.12*h;
+        }
+        if (fabs(d-195)<1 || (x>=72 && x<1176 && (y==42 || y==533)) ||
+            ((x==72 || x==1175) && y>=42 && y<534))
+            p[0]=p[1]=p[2]=.65;
+        if (y>=459 && y<512 && x>=96 && x<1152) {
+            if (x<624) {
+                unsigned bar=(x-96)/66;
+                p[0]=bar&2 ? .1 : .84;
+                p[1]=bar&4 ? .1 : .84;
+                p[2]=bar&1 ? .1 : .84;
+            } else {
+                double t=(x-624)/528.;
+                double val=y<485 ? t : .5+.34*sin(2*3.141592653589793*55*t*t);
+                p[0]=p[1]=p[2]=val;
+            }
+        }
+        if (y>=128 && y<432 && abs(x-(190+y+16*tick))<16)
+            p[0]=p[1]=p[2]=.97;
+        if (title && title_pixel(x,y)) p[0]=p[1]=p[2]=.95;
+    }
+}
+
+// A clipped photograph has no radiometric scale. Estimate excess light
+// from the brightest neutral highlights, then apply the static CCD column
+// model before PAL encoding. Gain is artistic, not a device specification.
+static void ccd_columns(double *photo,double gain) {
+    double light[DG_PAL_WIDTH]={0};
+    for (int y=0;y<DEMO_LINES;++y) for (int x=0;x<DG_PAL_WIDTH;++x) {
+        double *p=photo+y*DG_PAL_RGB+3*x;
+        double white=fmin(p[0],fmin(p[1],p[2]));
+        double peak=fmax(0,(white-.86)/.14);
+        light[x]+=peak*peak;
+    }
+    const double tint[]={1,.55,.92};
+    for (int y=0;y<DEMO_LINES;++y) for (int x=0;x<DG_PAL_WIDTH;++x) {
+        double leak=gain*light[x]/(.1*DEMO_LINES);
+        if (!leak) continue;
+        double *p=photo+y*DG_PAL_RGB+3*x;
+        for (int c=0;c<3;++c)
+            p[c]=pow(fmin(1,pow(p[c],2.2)+leak*tint[c]),1/2.2);
+    }
+}
+
+double *generate625(scene625 scene,bool title,const char *path,const camera_settings *settings) {
+    double *photo=path ? photo625(path,settings) : NULL;
+    if (path && !photo) return NULL;
+    if (photo && !settings->camcorder && settings->smear) ccd_columns(photo,settings->smear);
+    dg_pal_encoder *encoder=dg_pal_encoder_create();
+    double *signal=encoder ? malloc(sizeof(double)*DG_PAL_H*DG_PAL_CYCLE) : NULL;
+    for (int i=0;signal && i<DG_PAL_CYCLE;++i) {
+        double rgb[DG_PAL_RGB];
+        int row=dg_pal625_row(i);
+        const double *input=NULL;
+        if (row>=0 && scene!=SCENE_BLACK) {
+            if (photo) {
+                int frame=(i/625)%photo_frames(settings);
+                int index=settings->camcorder ? frame*DG_PAL_ROWS+row : source_row(row);
+                input=photo+index*DG_PAL_RGB;
+            }
+            else {
+                int tick=2*(i/625)+(scene==SCENE_50I ? row%2 : 0);
+                motion_row(row,tick,title,rgb);
+                input=rgb;
+            }
+        }
+        double *out=signal+i*DG_PAL_H;
+        dg_pal625_encode(encoder,i,input,out);
+        for (int j=0;j<DG_PAL_H;++j) out[j]=(float)out[j];
+    }
+    free(photo);
+    dg_pal_encoder_destroy(encoder);
     return signal;
 }

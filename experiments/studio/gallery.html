@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Degraded · Свет и ПЗС</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--accent:#ff975f;--line:#393e40;--muted:#b0b7bb}
+body{margin:0;background:#121517;color:#f3f3ee;font:16px/1.45 system-ui,sans-serif}
+main{max-width:1200px;margin:auto;padding:24px 28px}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header,footer{color:var(--muted);border-bottom:1px solid var(--line);padding:0 0 17px;flex-wrap:wrap}
+small,header,footer,output,.label,dt{font:14px/1.5 ui-monospace,monospace}
+header strong{font:750 19px system-ui;letter-spacing:.05em;color:white;display:flex;align-items:center}
+header strong:before{content:"";height:17px;width:34px;transform:skew(-19deg);background:repeating-linear-gradient(90deg,#ff783d 0 4px,transparent 4px 7px);margin:0 13px 0 3px}
+h1{font-size:clamp(26px,3.25vw,42px);line-height:1.15;letter-spacing:-.04em;font-weight:600;margin:22px 0}
+section{display:grid;grid-template-columns:minmax(0,768px) minmax(292px,1fr);gap:32px}
+figure{margin:0;min-width:0}
+#screen{position:relative;cursor:ew-resize;touch-action:pan-y;background:#000;overflow:hidden}
+canvas{display:block;width:100%;height:auto}
+#bar{position:absolute;inset:0 auto 0 50%;border-left:2px solid white;box-shadow:0 0 2px #333}
+#bar:after{content:"↔";position:absolute;top:50%;transform:translate(-53%,-50%);text-align:center;font:700 21px/34px system-ui;color:#121517;background:#fff;border-radius:50%;width:34px}
+#split{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;pointer-events:none}
+#screen:focus-within{outline:3px solid var(--accent)}
+.row{margin-top:12px}
+#names{margin:0 0 8px;color:var(--muted);min-height:22px;font-size:15px}
+#right,.label{color:var(--accent)}
+.label{text-transform:uppercase;letter-spacing:.08em}
+button,select{font:inherit;cursor:pointer;border:1px solid var(--line);border-radius:6px;background:#1c2023;padding:7px 12px;color:inherit}
+button:hover,select:hover{border-color:#adb5b9}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--accent)}
+button[aria-pressed=true]{background:#ff975f19;color:#ffc6a4;border-color:var(--accent)}
+button[aria-pressed=true] small{color:var(--accent)}
+#play{min-width:82px;background:var(--accent);color:#151617;font-weight:600;border:0}
+#seek{min-width:30px;flex:1;accent-color:var(--accent);cursor:pointer}
+#presets{display:grid;gap:9px;margin-top:10px}
+#presets button{padding:13px 14px;text-align:left;display:flex;align-items:center;gap:14px}
+small,dt{color:var(--muted)}
+p{margin:14px 0 20px;color:#c3c9cb}
+dl{margin:0;padding:10px 0;border-top:1px solid var(--line)}
+dl div{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:8px 0}
+dd{margin:0;font-size:21px;font-variant-numeric:tabular-nums}
+footer{border:0;border-top:1px solid var(--line);padding:14px 0 0;margin-top:22px}
+@media(max-width:870px){
+main{padding:16px}section{grid-template-columns:1fr;gap:20px}header,footer{font-size:12px;gap:6px}
+#presets{grid-template-columns:1fr 1fr}#presets button{padding:9px;font-size:14px;gap:6px}
+.row{gap:6px;flex-wrap:wrap}#names{font-size:13px}button,select{padding:6px 8px}#play{min-width:68px}
+#seek{order:-1;flex-basis:100%}output{font-size:13px}p{font-size:15px}
+}
+</style>
+<main>
+<header><strong>DEGRADED</strong><span>СТУДИЯ　/　PAL 625/50　·　БЕЗ VHS</span></header>
+<h1>Как камера видит яркий свет</h1>
+<section>
+<figure>
+<div class="row" id="names"><span id="left"></span><span id="right"></span></div>
+<div id="screen">
+<canvas id="image" width="768" height="576" aria-label="Сравнение съёмки магнитофона"></canvas>
+<div id="bar"></div>
+<input id="split" type="range" value="50" aria-label="Граница сравнения">
+</div>
+<div class="row">
+<button id="play">Пуск</button>
+<button id="prev" aria-label="Поле назад">−1</button>
+<button id="next" aria-label="Поле вперёд">+1</button>
+<input id="seek" type="range" value="0" aria-label="Номер поля">
+<output id="position"></output>
+<select id="speed" aria-label="Скорость"><option value="1">1×</option><option value=".5">½×</option><option value=".25">¼×</option></select>
+</div>
+</figure>
+<aside>
+<div class="label">Сравнение</div>
+<div id="presets">
+<button><small>01</small>Вклад камеры</button>
+<button><small>02</small>Вклад HDR</button>
+<button><small>03</small>Разница ×12</button>
+<button><small>04</small>Только камера</button>
+</div>
+<p id="note"></p>
+<dl>
+<div><dt>Пик RGB к белому</dt><dd id="peak"></dd></div>
+<div><dt>Пикселей выше белого</dt><dd id="over"></dd></div>
+<div><dt>Разница двух PAL</dt><dd id="mae"></dd></div>
+</dl>
+<small>Первые два значения измерены на входе. Разница — среднее абсолютное изменение RGB после PAL до сжатия, по шкале от 0 до 255.</small>
+</aside>
+</section>
+<footer><span>Объектив 4,1 мм　·　f/2　·　20 мс　·　ПЗС 500 × 576</span><span id="count"></span></footer>
+</main>
+<video id="clip" playsinline loop muted hidden preload="auto"></video>
+<script>
+const rows=/*FIELDS*/[];
+const get=id=>document.getElementById(id);
+const clip=get('clip'), ctx=get('image').getContext('2d',{alpha:false});
+const screenBox=get('screen'), split=get('split'), seek=get('seek'), bar=get('bar');
+const buttons=[...get('presets').children];
+const labels=['Цифровой рендер','PAL · ограничение белым','PAL · полный диапазон','Разница ×12'];
+const modes=[
+ [0,2,'Перетащите границу через надпись на корпусе. Слева показан рендер для экрана, справа свет проходит через модель оптики, ПЗС и тракт PAL.'],
+ [1,2,'Слева яркость каждого канала ограничена единицей перед съёмкой. Справа сохранён весь свет. Сравните оттенок шкал и полосы у ярких ламп.'],
+ [3,3,'Здесь показан модуль разности двух вариантов PAL после развёртки для экрана. Каждый канал усилен в 12 раз. В чёрных областях отличий почти нет.'],
+ [2,2,'Камера получает 50 отдельных экспозиций в секунду. Замедлите воспроизведение и проследите за бликами на ободах катушек.']
+];
+let mode=0, current=0;
+seek.max=rows.length-1;
+get('count').textContent=rows.length+' полей　·　50 Гц　·　'+(rows.length/50).toLocaleString('ru')+' с';
+function paint(){
+ if(clip.readyState<2)return;
+ const [a,b]=modes[mode], mid=Math.round(768*split.value/100);
+ function draw(tile,x,w){
+  if(w)ctx.drawImage(clip,768*(tile%2)+x,576*Math.floor(tile/2),w,576,x,0,w,576);
+ }
+ draw(a,0,mid);draw(b,mid,768-mid);
+}
+function update(n){
+ current=Math.max(0,Math.min(n,rows.length-1));seek.value=current;
+ const r=rows[current], fmt=v=>v.toFixed(2).replace('.',',');
+ get('peak').textContent=fmt(r.peak)+'×';
+ get('over').textContent=fmt(100*r.fraction_over_white)+' %';
+ get('mae').textContent=fmt(r.mae);
+ get('position').textContent=String(current+1).padStart(String(rows.length).length,'0')+' / '+rows.length;
+}
+function divide(){
+ bar.style.left=split.value+'%';
+ bar.hidden=mode>=2||split.value==='0'||split.value==='100';
+ paint();
+}
+function choose(index){
+ mode=index;
+ const [a,b,text]=modes[mode];
+ buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===mode)));
+ get('note').textContent=text;
+ get('left').textContent=labels[a];get('right').textContent=a===b?'':labels[b];
+ screenBox.style.cursor=a===b?'default':'ew-resize';
+ split.disabled=a===b;
+ divide();
+}
+buttons.forEach((b,i)=>b.onclick=()=>choose(i));
+function drag(e){
+ const box=screenBox.getBoundingClientRect();
+ split.value=100*(e.clientX-box.left)/box.width;divide();
+}
+screenBox.onpointerdown=e=>{if(mode<2){screenBox.setPointerCapture(e.pointerId);drag(e)}};
+screenBox.onpointermove=e=>{if(screenBox.hasPointerCapture(e.pointerId))drag(e)};
+split.oninput=divide;
+function move(n){
+ clip.pause();update((n+rows.length)%rows.length);clip.currentTime=(current+.25)/50;
+}
+function play(){clip.play().catch(()=>get('play').textContent='Пуск')}
+get('play').onclick=()=>clip.paused?play():move(current);
+clip.onplay=()=>get('play').textContent='Пауза';
+clip.onpause=()=>get('play').textContent='Пуск';
+get('prev').onclick=()=>move(current-1);
+get('next').onclick=()=>move(current+1);
+seek.oninput=()=>move(Number(seek.value));
+get('speed').onchange=e=>clip.playbackRate=Number(e.target.value);
+clip.onseeked=paint;
+clip.onloadeddata=()=>{paint();if(!matchMedia('(prefers-reduced-motion: reduce)').matches)play()};
+clip.onerror=()=>get('note').textContent='Браузер не смог открыть видео WebM / VP9. Откройте compare.mp4 рядом с галереей.';
+function tick(_,info){
+ if(!clip.paused&&!clip.seeking){update(Math.round(info.mediaTime*50));paint()}
+ clip.requestVideoFrameCallback(tick);
+}
+if(clip.requestVideoFrameCallback)clip.requestVideoFrameCallback(tick);
+else requestAnimationFrame(function loop(){
+ if(!clip.paused&&!clip.seeking){update(Math.floor(clip.currentTime*50));paint()}
+ requestAnimationFrame(loop);
+});
+choose(0);update(0);
+clip.src='data:video/webm;base64,/*VIDEO*/';
+</script>
+</html>

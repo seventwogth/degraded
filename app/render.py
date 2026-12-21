@@ -1,0 +1,402 @@
+"""Offline Degraded pipeline. Decode media at source resolution, then run the C signal path."""
+from argparse import ArgumentParser
+from fractions import Fraction
+import json
+import math
+from pathlib import Path
+import random
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FFMPEG = ['ffmpeg', '-nostdin', '-v', 'error', '-y']
+STILLS = {'.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.exr', '.hdr'}
+DEGRADED = dict(source_height=256, sensor_noise=1., drift=1., lag=.18)
+
+
+def seed_value(s):
+    if s == 'random':
+        return secrets.randbits(32)
+    seed = int(s)
+    if not 0 <= seed <= 0xffffffff:
+        raise ValueError('expected uint32 or random')
+    return seed
+
+
+def select_take(a):
+    if a.seed is None:
+        a.seed = secrets.randbits(32) if a.degrade or a.randomize else 1
+    if a.vhs != 'off':
+        if a.randomize:
+            transport = random.Random(a.seed ^ 0x9f8e3bd1)
+            lo, hi = (.72, 1.22) if a.vhs == 'sp' else (1., 1.55)
+            strength = round(transport.uniform(lo, hi), 3)
+            rate = round(transport.uniform(1.4, 3.6), 3)
+        else:
+            strength = (.95 if a.vhs == 'sp' else 1.25) if a.degrade else int(a.event_rate is not None)
+            rate = 2.4
+        if a.instability is None:
+            a.instability = strength
+        if a.event_rate is None:
+            a.event_rate = rate if a.instability else 0
+        if a.degrade and not a.randomize and a.instability and a.tape_seed is None:
+            a.tape_seed = random.Random(a.seed ^ 0x603dae37).getrandbits(32)
+    if not (a.degrade or a.randomize):
+        return
+    profile = DEGRADED
+    if a.randomize:
+        # Select the hardware once per take. Draw both IDs even if one
+        # was given, so pinning the device cannot change the tape.
+        rng = random.Random(a.seed)
+        device, tape = rng.getrandbits(32), rng.getrandbits(32)
+        if a.device_seed is None:
+            a.device_seed = device
+        if a.vhs != 'off' and a.tape_seed is None:
+            a.tape_seed = tape
+        camera = random.Random(a.device_seed)
+        # Skip the former five-way height draw to preserve noise/drift/lag for existing devices.
+        camera.randrange(5)
+        profile = dict(sensor_noise=round(camera.uniform(.55, 1.9), 3),
+                       drift=round(camera.uniform(.4, 1.8), 3),
+                       lag=round(camera.uniform(.03, .34), 3))
+        if a.vhs != 'off' and a.dropouts is None:
+            limits = (.02, .25) if a.vhs == 'sp' else (.6, 3.6)
+            a.dropouts = round(random.Random(a.tape_seed).uniform(*limits), 3)
+    for key, value in profile.items():
+        if getattr(a, key) is None:
+            setattr(a, key, value)
+    if a.vhs in ('worn', 'tracking') and a.dropouts is None:
+        a.dropouts = 4/3
+
+
+def probe(path):
+    raw = subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v:0',
+        '-show_entries', 'stream=width,height,avg_frame_rate,r_frame_rate,color_transfer:stream_side_data=rotation',
+        '-of', 'json', path])
+    streams = json.loads(raw)['streams']
+    if not streams:
+        raise ValueError(f'no video or image in {path}')
+    s = streams[0]
+    if any(int(item.get('rotation', 0)) % 180 for item in s.get('side_data_list', [])):
+        s['width'], s['height'] = s['height'], s['width']
+    return s
+
+
+def decode(paths, dest, size, linear, filters, limit, start):
+    # OpenEXR and Radiance decode directly to floating-point planes.
+    # Interleave G,B,R -> R,G,B without a display transform or 8-bit round trip.
+    width, height = size
+    fmt = 'gbrpf32le' if linear else 'rgb24'
+    stride = width*height*(12 if linear else 3)
+    with dest.open('wb') as output:
+        for i, path in enumerate(paths):
+            if i:
+                s = probe(path)
+                if (s['width'], s['height']) != size:
+                    raise ValueError(f'inconsistent dimensions in {path}')
+            cmd = [*FFMPEG]
+            if start:
+                cmd.extend(['-ss', str(start)])
+            cmd += ['-i', path, '-map', '0:v:0', '-an', '-fps_mode', 'passthrough']
+            if limit:
+                cmd.extend(['-frames:v', str(limit)])
+            if filters:
+                cmd.extend(['-vf', ','.join(filters)])
+            cmd.extend(['-pix_fmt', fmt, '-f', 'rawvideo', 'pipe:1'])
+            if not linear:
+                subprocess.run(cmd, stdout=output, check=True)
+                continue
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE) as decoder:
+                while data := decoder.stdout.read(stride):
+                    if len(data) != stride:
+                        raise ValueError('incomplete floating-point frame')
+                    gbr = np.frombuffer(data, dtype='<f4').reshape(3, -1)
+                    if not np.isfinite(gbr).all():
+                        raise ValueError('non-finite scene light')
+                    rgb = np.maximum(gbr[[2, 0, 1]].T, 0).astype('<f4', copy=False)
+                    rgb.tofile(output)
+                if decoder.wait():
+                    raise ValueError(f'FFmpeg failed to decode {path}')
+
+
+def prepare(args, tmp):
+    path = args.input.resolve()
+    ext = path.suffix.lower()
+    dest = tmp/'input.raw'
+    directory = path.is_dir()
+    still = not directory and ext in STILLS
+    raw = not directory and ext in ('.f32', '.rgb')
+    if not raw and (args.input_size or args.linear_rgb):
+        raise ValueError('--input-size and --linear-rgb apply to raw RGB files')
+    if args.start and (raw or directory or still):
+        raise ValueError('--start applies to video files')
+    if raw:
+        # The studio renderer also writes the camera dimensions and time base.
+        sidecar = path.with_suffix('.json')
+        meta = json.loads(sidecar.read_text()) if sidecar.exists() else {}
+        size = args.input_size or (meta.get('width'), meta.get('height'))
+        if not all(isinstance(v, int) and v > 0 for v in size):
+            raise ValueError('raw input requires --input-size WIDTH HEIGHT or a JSON sidecar')
+        fps = args.input_fps or meta.get('fps', 50)
+        if not isinstance(fps, (int,float)) or not 1 <= fps <= 1000:
+            raise ValueError('invalid fps in raw metadata')
+        linear = ext == '.f32' or args.linear_rgb or meta.get('format') == 'linear RGB f32le'
+        if meta.get('format') and meta['format'] != 'linear RGB f32le':
+            raise ValueError('unsupported raw format')
+        stride = size[0]*size[1]*(12 if linear else 3)
+        count, rest = divmod(path.stat().st_size, stride)
+        if not count or rest or meta.get('fields', count) != count:
+            raise ValueError('incomplete raw RGB sequence')
+        still = count == 1
+        if args.seconds and not still:
+            frames = min(count, math.ceil(args.seconds*fps))
+            with path.open('rb') as src, dest.open('wb') as out:
+                for _ in range(frames):
+                    out.write(src.read(stride))
+        else:
+            dest = path
+    else:
+        paths = sorted(path.glob('*.exr')) if directory else [path]
+        if not paths:
+            raise ValueError('expected an EXR sequence, sorted by filename')
+        s = probe(paths[0])
+        size = s['width'], s['height']
+        transfer = s.get('color_transfer')
+        linear = directory or ext in ('.exr', '.hdr') or transfer in ('linear','smpte2084','arib-std-b67')
+        filters = []
+        if transfer in ('smpte2084', 'arib-std-b67'):
+            filters.append('zscale=transfer=linear:primaries=bt709:npl=100,format=gbrpf32le')
+        if directory:
+            fps = args.input_fps or 50
+            if args.seconds:
+                paths = paths[:math.ceil(args.seconds*fps)]
+            still = len(paths) == 1
+        elif still:
+            fps = 25
+        elif args.input_fps:
+            fps = args.input_fps
+        elif s.get('avg_frame_rate') in (None, '0/0') or s['avg_frame_rate'] != s.get('r_frame_rate'):
+            # For irregular timestamps sample the timeline at PAL field times.
+            fps = 50
+            filters.append('fps=50')
+        else:
+            fps = float(Fraction(s['avg_frame_rate']))
+        limit = None
+        if args.seconds and not (directory or still):
+            limit = math.ceil(args.seconds*fps)
+        decode(paths, dest, size, linear, filters, limit, args.start)
+
+    camera = args.camera or ('projected' if linear and (directory or raw or ext=='.exr') else 'lens')
+    if camera == 'projected' and not linear:
+        raise ValueError('projected input requires linear light')
+    if camera == 'projected' and size[0]*3 != size[1]*4:
+        # The renderer supplies the whole projection. Fit inside the sensor,
+        # including both ceiling lights in a square cvs_itmo frame.
+        w, h = size
+        unit = max((w+3)//4, (h+2)//3)
+        x, y = (4*unit-w)//2, (3*unit-h)//2
+        data = np.memmap(dest, mode='r', dtype='<f4').reshape(-1,h,w,3)
+        dest = tmp/'projection.f32'
+        padded = np.zeros((3*unit,4*unit,3),dtype='<f4')
+        with dest.open('wb') as output:
+            for rgb in data:
+                padded[y:y+h,x:x+w] = rgb
+                padded.tofile(output)
+        size = 4*unit, 3*unit
+
+    if still:
+        # Hold the image across both fields and give the receiver time to lock.
+        data = dest.read_bytes()
+        dest = tmp/'still.raw'
+        fps = 25
+        with dest.open('wb') as f:
+            for _ in range(round(args.seconds*25) if args.seconds else 4):
+                f.write(data)
+    if not 1 <= fps <= 1000:
+        raise ValueError('input fps must be between 1 and 1000')
+    if args.focus_m is not None and camera != 'lens':
+        raise ValueError('only the planar lens accepts --focus-m')
+    if camera == 'off':
+        if any(v is not None for v in (args.gain, args.shutter_ms, args.f_number, args.ccd_smear)):
+            raise ValueError('camera controls require an active camera')
+        if linear:
+            # Deliberate display conversion ONLY for the direct-to-PAL control.
+            data = np.memmap(dest, mode='r', dtype='<f4').reshape(-1, size[1], size[0], 3)
+            dest = tmp/'display.rgb'
+            with dest.open('wb') as f:
+                for rgb in data:
+                    if not np.isfinite(rgb).all() or rgb.min() < 0:
+                        raise ValueError('invalid scene light')
+                    np.rint(np.minimum(rgb, 1)**(1/2.2)*255).astype(np.uint8).tofile(f)
+        # Only convert time here. C samples the full-size frame just like a PNG.
+        if fps != 25:
+            direct = tmp/'direct.rgb'
+            subprocess.run([*FFMPEG, '-f', 'rawvideo', '-pixel_format', 'rgb24',
+                            '-video_size', f'{size[0]}x{size[1]}', '-framerate', str(fps), '-i', dest,
+                            '-vf', 'fps=25', '-pix_fmt', 'rgb24', '-f', 'rawvideo', direct], check=True)
+            dest = direct
+        return ['video', '--input', dest, '--input-size', *map(str, size)]
+    flags = ['video', '--input', dest, '--lens', '--input-size', *map(str, size), '--input-fps', str(fps)]
+    if linear:
+        flags.append('--linear-rgb')
+    if camera == 'projected':
+        flags.append('--projected')
+    for key in ('focus_m', 'f_number', 'shutter_ms', 'gain', 'ccd_smear',
+                'camera_seed', 'device_seed', *DEGRADED):
+        value = getattr(args, key)
+        if value is None and key == 'ccd_smear':
+            value = .002 if linear else .09
+        if value is None and key == 'gain' and camera == 'projected':
+            value = 1
+        if value is not None:
+            flags.extend(['--'+key.replace('_','-'), str(value)])
+    return flags
+
+
+def export(folder, output, screen):
+    crt = screen == 'crt'
+    if output.suffix.lower() == '.png':
+        if crt:
+            shutil.copyfile(folder/'crt.png', output)
+        else:
+            subprocess.run([*FFMPEG, '-i', folder/'decoded.png', '-vf', 'scale=768:576:flags=area,setsar=1',
+                            '-frames:v', '1', output], check=True)
+        return
+    if crt:
+        source = ['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', '768x576',
+                  '-framerate', '50', '-i', folder/'crt.rgb']
+    else:
+        with (folder/'lines.csv').open() as f:
+            n = sum(1 for _ in f)-1
+        frames, extra = divmod(n, 576)
+        if extra or not frames:
+            raise ValueError('direct preview requires complete PAL frames')
+        source = ['-framerate', f'25/{frames}', '-i', folder/'fields.png', '-vf',
+                  f'untile=1x{2*frames},weave=first_field=top,scale=768:576:flags=area,setsar=1']
+    subprocess.run([*FFMPEG, *source, '-an', '-c:v', 'libx264', '-preset', 'fast',
+                    '-crf', '14', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', output], check=True)
+
+
+def main():
+    p = ArgumentParser(description=__doc__)
+    p.add_argument('input', type=Path, help='image, video, EXR folder, linear .f32 or RGB24 .rgb')
+    p.add_argument('output', type=Path, help='MP4 or final PNG')
+    p.add_argument('--exe', type=Path, default=ROOT/'build/degraded')
+    p.add_argument('--keep', type=Path, help='save diagnostics and signals to a new folder')
+    p.add_argument('--seconds', type=float, help='limit the clip or hold a still')
+    p.add_argument('--start', type=float, default=0, help='video start time in seconds')
+    p.add_argument('--linear-rgb', action='store_true', help='interpret .rgb as linear float32 LE')
+    p.add_argument('--input-fps', type=float)
+    p.add_argument('--input-size', type=int, nargs=2)
+    p.add_argument('--camera', choices=['lens','projected','off'])
+    p.add_argument('--degrade', action='store_true', help='sensor noise, drift, lag and a fresh take')
+    p.add_argument('--randomize', action='store_true', help='sample a camera and tape for the whole take')
+    p.add_argument('--source-height', type=int, help='sample 1..576 rows before optics (default 256), 0 = native')
+    p.add_argument('--sensor-noise', type=float, help='shot, readout and fixed pattern strength (0..3)')
+    p.add_argument('--drift', type=float, help='slow gain and white-balance drift (0..3)')
+    p.add_argument('--lag', type=float, help='charge retained between fields (0..0.95)')
+    for key in ('gain', 'f-number', 'shutter-ms', 'focus-m', 'ccd-smear', 'decay-ms', 'exposure-ms'):
+        p.add_argument('--'+key, type=float)
+    p.add_argument('--vhs', choices=['off','sp','worn','tracking'], default='sp')
+    p.add_argument('--seed', type=seed_value, help='take and playback seed, uint32 or random')
+    p.add_argument('--camera-seed', type=seed_value, help='independent camera take, uint32 or random')
+    p.add_argument('--device-seed', type=seed_value, help='fixed sensor pattern, uint32 or random')
+    p.add_argument('--tape-seed', type=seed_value, help='physical tape defects, uint32 or random')
+    p.add_argument('--dropouts', type=float, help='override VHS damage, 0..10 defect starts per field')
+    p.add_argument('--instability', type=float, help='VHS transport and sync faults, 0..2, 0 for reference')
+    p.add_argument('--event-rate', type=float, help='incident attempts per second, 0..12, 0 for steady wear')
+    p.add_argument('--compensate', action='store_true')
+    p.add_argument('--screen', choices=['crt','direct'], default='crt')
+    a = p.parse_args()
+    select_take(a)
+    if a.camera == 'off' and any(getattr(a, k) is not None for k in (*DEGRADED, 'camera_seed', 'device_seed')):
+        p.error('custom source height and sensor controls require an active camera')
+    if a.source_height is None:
+        a.source_height = DEGRADED['source_height']
+    for key, bound in [('source_height',576), ('sensor_noise',3), ('drift',3), ('lag',.95),
+                       ('dropouts',10), ('instability',2), ('event_rate',12)]:
+        if getattr(a, key) is not None and not 0 <= getattr(a, key) <= bound:
+            p.error(f"--{key.replace('_','-')} must be between 0 and {bound}")
+    if not 0 <= a.start < math.inf:
+        p.error('--start must be finite and nonnegative')
+    if a.seconds is not None:
+        if not .04 <= a.seconds <= (2**32-1)/25:
+            p.error('--seconds must specify at least one complete PAL frame')
+        a.seconds = math.floor(a.seconds*25+1e-9)/25
+    if a.input_fps is not None and not 1 <= a.input_fps <= 1000:
+        p.error('--input-fps must be between 1 and 1000')
+    if a.screen == 'direct' and (a.decay_ms is not None or a.exposure_ms is not None):
+        p.error('screen controls require --screen crt')
+    if a.vhs == 'off' and (a.compensate or any(x is not None for x in
+                           (a.tape_seed, a.dropouts, a.instability, a.event_rate))):
+        p.error('tape controls require VHS')
+    if a.event_rate and not a.instability:
+        p.error('events require positive --instability')
+    if a.output.suffix.lower() not in ('.mp4', '.png') or a.output.resolve() == a.input.resolve():
+        p.error('choose a separate .mp4 or .png output')
+    if a.keep and a.keep.exists():
+        p.error('--keep requires a new folder')
+    if not a.exe.is_file():
+        p.error('build Degraded or specify --exe')
+    seeds = {key: getattr(a,key) for key in ('seed','camera_seed','device_seed','tape_seed')
+             if getattr(a,key) is not None}
+    selected = dict(seeds)
+    if a.randomize:
+        selected.update({k:getattr(a,k) for k in (*DEGRADED,'dropouts') if getattr(a,k) is not None})
+    if a.instability:
+        selected.update(instability=a.instability, event_rate=a.event_rate)
+    print(' '.join(f"--{key.replace('_','-')} {value}" for key,value in selected.items()),
+          file=sys.stderr, flush=True)
+    a.output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=a.output.parent) as work:
+        tmp = Path(work)
+        folder = a.keep or tmp/'signals'
+        flags = prepare(a, tmp)
+        if a.seconds:
+            flags += ['--frames', str(round(a.seconds*25))]
+        folder.mkdir(parents=True)
+        if a.vhs != 'off':
+            flags += ['--vhs', a.vhs]
+            if a.instability:
+                flags += ['--instability', str(a.instability), '--event-rate', str(a.event_rate)]
+            if a.tape_seed is not None:
+                flags += ['--tape-seed', str(a.tape_seed)]
+            if a.dropouts is not None:
+                flags += ['--dropouts', str(a.dropouts)]
+            if a.compensate:
+                flags.append('--compensate')
+        if a.screen == 'crt':
+            flags.append('--crt-video' if a.output.suffix.lower()=='.mp4' else '--display')
+            if a.decay_ms is not None:
+                flags += ['--decay-ms', str(a.decay_ms)]
+            if a.exposure_ms is not None:
+                flags += ['--exposure-ms', str(a.exposure_ms)]
+        if a.keep:
+            settings = {k: getattr(a,k) or 0 for k in DEGRADED}
+            settings.update(seeds, vhs=a.vhs, dropouts=a.dropouts,
+                            instability=a.instability, event_rate=a.event_rate)
+            if a.camera != 'off':
+                settings.setdefault('camera_seed', a.seed)
+                settings.setdefault('device_seed', 1)
+            if a.vhs != 'off':
+                settings.setdefault('tape_seed', 1)
+            (folder/'take.json').write_text(json.dumps(settings, indent=2)+'\n')
+        subprocess.run([a.exe.resolve(), '--out', folder, '--seed', str(a.seed),
+                        '--pal03', *flags], check=True, stdout=subprocess.DEVNULL)
+        encoded = tmp/('result'+a.output.suffix.lower())
+        export(folder, encoded, a.screen)
+        encoded.replace(a.output)
+    print(a.output)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise SystemExit(str(error))

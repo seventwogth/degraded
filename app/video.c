@@ -1,0 +1,315 @@
+#include "source.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// The direct path shares one 25p image between fields. The lens path
+// accumulates light over a separate shutter interval for each PAL field.
+enum { ROWS=CCD_ROWS, SITES=CCD_COLS, FRAME=625*DG_PAL_H };
+
+typedef struct {
+    double linear[256],exposure;
+    sensor_plane charge;
+    double halo[ROWS][SITES],column[SITES];
+    lens *optics;
+    sensor_plane *light;
+    const camera_settings *settings;
+    uint32_t noise_state,drift_state;
+    double brightness,warmth,gain[3],bias[SITES],line_bias;
+} camera;
+
+// Independent clocks for manufacturing variation, field drift and readout.
+// The sum of three ten-bit uniforms has unit variance after scaling.
+static uint32_t scramble(uint32_t x) {
+    x^=x>>16; x*=0x7feb352du;
+    x^=x>>15; x*=0x846ca68bu;
+    return x^(x>>16);
+}
+
+static double deviate(uint32_t bits) {
+    return ((bits&1023)+((bits>>10)&1023)+((bits>>20)&1023)-1534.5)/512;
+}
+
+static double draw(uint32_t *state) {
+    *state+=0x9e3779b9u;
+    return deviate(scramble(*state));
+}
+
+static void field_gain(camera *cam) {
+    double drift=cam->settings->drift;
+    if (!drift) {
+        for (int c=0;c<3;++c) cam->gain[c]=cam->exposure;
+        return;
+    }
+    // Mean-reverting errors in amplifier gain and red/blue balance.
+    // 20 ms steps, correlation times around 0.24 and 0.8 seconds.
+    cam->brightness=.92*cam->brightness+.39191836*draw(&cam->drift_state);
+    cam->warmth=.975*cam->warmth+.22220486*draw(&cam->drift_state);
+    for (int c=0;c<3;++c) {
+        double stops=.068*cam->brightness+(1-c)*.092*cam->warmth;
+        cam->gain[c]=cam->exposure*exp2(drift*stops);
+    }
+}
+
+static void camera_destroy(camera *cam) {
+    if (!cam) return;
+    lens_destroy(cam->optics);
+    free(cam->light);
+    free(cam);
+}
+
+static camera *camera_create(unsigned width,unsigned height,const camera_settings *s) {
+    camera *cam=calloc(1,sizeof(*cam));
+    if (!cam) return NULL;
+    cam->settings=s;
+    cam->noise_state=scramble(s->camera_seed^0xb6387995u);
+    cam->drift_state=scramble(s->camera_seed^0x4f3bd9e1u);
+    if (s->sensor_noise) for (unsigned x=0;x<SITES;++x)
+        cam->bias[x]=.00065*deviate(scramble(s->device_seed^0xba1449c3u^x));
+    if (s->lens) {
+        cam->optics=lens_create(width,height,s);
+        cam->light=malloc(sizeof(*cam->light));
+        if (!cam->optics || !cam->light) { camera_destroy(cam); return NULL; }
+    } else for (int i=0;i<256;++i) cam->linear[i]=pow(i/255.,2.2);
+    return cam;
+}
+
+// Overlap of a source pixel with a sensor aperture, in units of the
+// aperture area along one axis. Scale coordinates by the sensor count
+// so that a 768x576 source keeps the original horizontal weights exactly.
+static double overlap(double start,double span,size_t pixel,int count) {
+    double a=(double)pixel*count;
+    return (fmin(start+span,a+count)-fmax(start,a))/span;
+}
+
+// Treat each decoded pixel as a patch of constant linear irradiance.
+// Centre a 4:3 window on the original square pixels, including fractional
+// edges. No intermediate PAL-size raster or rounding back to RGB8.
+static void integrate(camera *cam,const uint8_t *pixels,size_t width,size_t height) {
+    double w=fmin(width,height*4./3),h=fmin(height,width*.75);
+    double left=(width-w)*.5*SITES,top=(height-h)*.5*ROWS;
+    for (int y=0;y<ROWS;++y) {
+        double sy=top+y*h;
+        for (int x=0;x<SITES;++x) {
+            double sx=left+x*w;
+            double *p=cam->charge[y][x];
+            p[0]=p[1]=p[2]=0;
+            for (size_t i=(size_t)(sy/ROWS);i<height && (double)i*ROWS<sy+h;++i) {
+                const uint8_t *line=pixels+3*i*width;
+                double wy=overlap(sy,h,i,ROWS);
+                for (size_t j=(size_t)(sx/SITES);j<width && (double)j*SITES<sx+w;++j) {
+                    double weight=wy*overlap(sx,w,j,SITES);
+                    for (int c=0;c<3;++c) p[c]+=weight*cam->linear[line[3*j+c]];
+                }
+            }
+        }
+    }
+}
+
+// Symmetric exponential scatter in the lens. Unit response to a flat field.
+static void diffuse(double *line,int n) {
+    double tail[ROWS];
+    tail[n-1]=line[n-1];
+    for (int i=n-2;i>=0;--i) tail[i]=.86*tail[i+1]+.14*line[i];
+    double lead=line[0];
+    for (int i=0;i<n;++i) {
+        lead=.86*lead+.14*line[i];
+        line[i]=.5*(lead+tail[i]);
+    }
+}
+
+static void readout(camera *cam,const camera_settings *s) {
+    double sum=0;
+    for (int x=0;x<SITES;++x) cam->column[x]=0;
+    for (int y=0;y<ROWS;++y) {
+        for (int x=0;x<SITES;++x) {
+            const double *p=cam->charge[y][x];
+            double light=.299*p[0]+.587*p[1]+.114*p[2];
+            sum+=light;
+            // Estimate excess illumination from highlights in a clipped source.
+            double hot=fmax(0,(light-.70)/.30);
+            double excess=hot>1 ? 2*hot-1 : hot*hot;
+            cam->column[x]+=s->smear*excess/(.10*ROWS);
+            if (!cam->optics) cam->halo[y][x]=light+2*hot*hot;
+        }
+        if (!cam->optics) diffuse(cam->halo[y],SITES);
+    }
+    if (!cam->optics) for (int x=0;x<SITES;++x) {
+        double column[ROWS];
+        for (int y=0;y<ROWS;++y) column[y]=cam->halo[y][x];
+        diffuse(column,ROWS);
+        for (int y=0;y<ROWS;++y) cam->halo[y][x]=column[y];
+    }
+    // One-pole metering with faster closing than opening. Update in stops.
+    if (s->gain) { cam->exposure=s->gain; return; }
+    double target=fmin(2.5,fmax(.55,.18/(.02+sum/(ROWS*SITES))));
+    if (!cam->exposure) cam->exposure=target;
+    double tau=target<cam->exposure ? .12 : .42;
+    cam->exposure*=pow(target/cam->exposure,1-exp(-(cam->optics ? .02 : .04)/tau));
+}
+
+static void scan(camera *cam,int y,double *rgb) {
+    double row[3*SITES];
+    if (y<2) field_gain(cam);
+    double noise=cam->settings->sensor_noise;
+    if (noise) cam->line_bias=.72*cam->line_bias+.0008*draw(&cam->noise_state);
+    const double tint[3]={1,.65,.95};
+    // Hold the charge at each sampled row's centre. Keep field exposure,
+    // drift and read noise on their original clocks.
+    int rows=cam->optics ? (int)cam->settings->source_height : 0;
+    int selected=rows ? row_center(row_center(y,ROWS,rows),rows,ROWS) : y;
+    int next=y+1<ROWS ? y+1 : y;
+    for (int x=0;x<SITES;++x) {
+        double flare=.045*(cam->halo[y][x]+cam->halo[next][x]);
+        double bias=0,response=1;
+        if (noise) {
+            uint32_t site=scramble((uint32_t)(selected*SITES+x)+scramble(cam->settings->device_seed));
+            // Fixed sensitivity and occasional hot sites stay on the sensor.
+            response+=noise*.014*deviate(site);
+            bias=cam->bias[x]+cam->line_bias+((site&32767)==0 ? .12 : 0);
+        }
+        for (int c=0;c<3;++c) {
+            double light=cam->charge[selected][x][c];
+            if (!rows) light=.5*(light+cam->charge[next][x][c]);
+            // Optical scatter is already included in the lens projection.
+            double image=cam->optics ? light : .91*light+flare;
+            double charge=image+tint[c]*cam->column[x];
+            if (noise) {
+                // Approximate shot and read noise by adding their variances
+                // before the amplifier, knee and gamma. Unit white ~1600 e-.
+                double sigma=sqrt(charge/1600+.0035*.0035);
+                charge=fmax(0,charge*response+noise*(bias+sigma*draw(&cam->noise_state)));
+            }
+            double v=cam->gain[c]*charge;
+            if (v>.70) v=1-.30*exp((.70-v)/.30);
+            row[3*x+c]=pow(v,1/2.2);
+        }
+    }
+    for (int x=0;x<DG_PAL_WIDTH;++x) {
+        double pos=fmax(0,(x+.5)*SITES/DG_PAL_WIDTH-.5);
+        int a=(int)pos,b=a+1<SITES ? a+1 : a;
+        for (int c=0;c<3;++c)
+            rgb[3*x+c]=row[3*a+c]+(pos-a)*(row[3*b+c]-row[3*a+c]);
+    }
+}
+
+static void accumulate(camera *cam,double weight) {
+    for (int y=0;y<ROWS;++y) for (int x=0;x<SITES;++x)
+        for (int c=0;c<3;++c) cam->charge[y][x][c]+=weight*(*cam->light)[y][x][c];
+}
+
+double *camera_photo(const uint8_t *pixels,unsigned width,unsigned height,const camera_settings *s) {
+    camera *cam=camera_create(width,height,s);
+    if (!cam) return NULL;
+    if (s->lens) {
+        if (!lens_project(cam->optics,pixels,*cam->light)) { camera_destroy(cam); return NULL; }
+        accumulate(cam,s->shutter_ms/20);
+    } else integrate(cam,pixels,width,height);
+    readout(cam,s);
+    int frames=photo_frames(s);
+    double *photo=malloc(sizeof(double)*frames*ROWS*DG_PAL_RGB);
+    if (photo) for (int f=0;f<frames;++f) for (int parity=0;parity<2;++parity)
+        for (int y=parity;y<ROWS;y+=2)
+            scan(cam,y,photo+(f*ROWS+y)*DG_PAL_RGB);
+    camera_destroy(cam);
+    return photo;
+}
+
+typedef struct {
+    FILE *file;
+    size_t bytes;
+    uint8_t *pixels;
+    uintmax_t next,count;
+} sequence;
+
+// A frame emits constant radiance until the next one. Project it only
+// once even if two shutter windows overlap the same source interval.
+static bool field_exposure(camera *cam,sequence *seq,size_t field,const camera_settings *s) {
+    double start=field*s->fps/50;
+    double end=s->shutter_ms==20 ? (field+1)*s->fps/50 : start+s->shutter_ms*s->fps/1000;
+    // Start with a settled sensor. Retain charge across fields, never noise
+    // from the downstream readout. A static light keeps its original level.
+    double lag=field ? s->lag : 0;
+    if (lag) {
+        for (int y=0;y<ROWS;++y) for (int x=0;x<SITES;++x)
+            for (int c=0;c<3;++c) cam->charge[y][x][c]*=lag;
+    } else memset(cam->charge,0,sizeof(cam->charge));
+    for (uintmax_t i=(uintmax_t)start;i<seq->count && i<end;++i) {
+        if (i>=seq->next) {
+            while (seq->next<=i) {
+                if (fread(seq->pixels,1,seq->bytes,seq->file)!=seq->bytes) return false;
+                ++seq->next;
+            }
+            if (!lens_project(cam->optics,seq->pixels,*cam->light)) {
+                fputs("Invalid scene radiance: expected finite, nonnegative RGB samples.\n",stderr);
+                return false;
+            }
+        }
+        double overlap_frames=fmin(end,i+1)-fmax(start,i);
+        accumulate(cam,(1-lag)*overlap_frames*50/s->fps);
+    }
+    readout(cam,s);
+    return true;
+}
+
+double *video625(const char *path,unsigned width,unsigned height,const camera_settings *s,
+                 unsigned max_frames,size_t *length) {
+    size_t stride=s->linear ? 12 : 3;
+    if (!width || !height || height>SIZE_MAX/stride/width) return NULL;
+    sequence seq={.bytes=stride*width*height,.file=fopen(path,"rb")};
+    if (!seq.file) { perror(path); return NULL; }
+    long bytes;
+    if (fseek(seq.file,0,SEEK_END) || (bytes=ftell(seq.file))<=0 || (uintmax_t)bytes%seq.bytes ||
+        fseek(seq.file,0,SEEK_SET)) {
+        fprintf(stderr,"%s: expected whole %ux%u %s frames\n",path,width,height,s->linear ? "RGB float32" : "RGB24");
+        fclose(seq.file);
+        return NULL;
+    }
+    seq.count=(uintmax_t)bytes/seq.bytes;
+    double frames=floor(seq.count*25./s->fps+1e-9);
+    if (max_frames && frames>max_frames) frames=max_frames;
+    if (frames<1 || frames>SIZE_MAX/FRAME/sizeof(double)) {
+        fputs("Expected at least one complete PAL frame (40 ms).\n",stderr);
+        fclose(seq.file);
+        return NULL;
+    }
+    *length=(size_t)frames*FRAME;
+    dg_pal_encoder *enc=dg_pal_encoder_create();
+    camera *cam=s->camcorder ? camera_create(width,height,s) : NULL;
+    seq.pixels=malloc(seq.bytes);
+    double *signal=enc && seq.pixels && (!s->camcorder || cam) ? malloc(*length*sizeof(*signal)) : NULL;
+    for (size_t start=0;signal && start<*length;start+=FRAME) {
+        if (!s->lens) {
+            if (fread(seq.pixels,1,seq.bytes,seq.file)!=seq.bytes) goto error;
+            if (cam) {
+                integrate(cam,seq.pixels,width,height);
+                readout(cam,s);
+            }
+        }
+        for (size_t n=start;n<start+FRAME;n+=DG_PAL_H) {
+            double rgb[DG_PAL_RGB];
+            int row=dg_pal625_row(n/DG_PAL_H);
+            // Rows 0 and 1 begin the first and second active fields.
+            if (s->lens && (row==0 || row==1) &&
+                !field_exposure(cam,&seq,2*(start/FRAME)+row,s)) goto error;
+            if (row>=0) {
+                if (cam) scan(cam,row,rgb);
+                else image_row(seq.pixels,width,height,source_row(row),rgb);
+            }
+            dg_pal625_encode(enc,n/DG_PAL_H,row<0 ? NULL : rgb,signal+n);
+            for (int i=0;i<DG_PAL_H;++i) signal[n+i]=(float)signal[n+i];
+        }
+    }
+    goto done;
+error:
+    free(signal);
+    signal=NULL;
+done:
+    free(seq.pixels);
+    camera_destroy(cam);
+    dg_pal_encoder_destroy(enc);
+    fclose(seq.file);
+    return signal;
+}

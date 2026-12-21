@@ -19,7 +19,7 @@ elseif(DG_SANITIZE)
     message(FATAL_ERROR "DG_SANITIZE requires GCC or Clang")
 endif()
 
-add_library(degraded_core STATIC src/signal.c src/pal.c)
+add_library(degraded_core STATIC src/signal.c src/pal.c src/pal625.c src/display.c src/crt.c src/vhs.c)
 target_include_directories(degraded_core PUBLIC include)
 if(NOT MSVC)
     target_link_libraries(degraded_core PUBLIC m)
@@ -27,7 +27,7 @@ endif()
 
 if(DG_BUILD_CLI)
     find_package(PNG 1.6 REQUIRED)
-    add_executable(degraded app/main.c app/source.c app/scope.c)
+    add_executable(degraded app/main.c app/source.c app/video.c app/lens.c app/scope.c app/display.c)
     target_link_libraries(degraded PRIVATE degraded_core PNG::PNG)
 endif()
 
@@ -43,12 +43,16 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(name signal pal)
+    foreach(name signal pal fields display)
         add_executable(test_${name} tests/${name}.c)
         target_link_libraries(test_${name} PRIVATE degraded_core)
         add_test(NAME ${name} COMMAND test_${name})
     endforeach()
     if(DG_BUILD_CLI)
+        add_executable(test_lens tests/lens.c app/lens.c)
+        target_include_directories(test_lens PRIVATE app)
+        target_link_libraries(test_lens PRIVATE degraded_core)
+        add_test(NAME lens COMMAND test_lens)
         add_test(NAME render COMMAND degraded --out smoke --block 31 --loaded --drop-burst 48 12)
     endif()
     if(DG_REFERENCE_TESTS)
@@ -67,6 +71,24 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME pal_reference COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/reference.py $<TARGET_FILE:degraded>)
+        add_test(NAME fields_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fields.py $<TARGET_FILE:degraded>)
+        add_test(NAME vhs_playback COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/vhs.py $<TARGET_FILE:degraded>)
+        add_test(NAME video_input COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/video.py $<TARGET_FILE:degraded>)
+        find_program(DG_FFMPEG ffmpeg)
+        find_program(DG_FFPROBE ffprobe)
+        if(DG_FFMPEG AND DG_FFPROBE)
+            execute_process(COMMAND "${DG_FFMPEG}" -hide_banner -encoders
+                OUTPUT_VARIABLE encoders ERROR_QUIET)
+            if(encoders MATCHES "libx264 ")
+                add_test(NAME media_pipeline COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/pipeline.py $<TARGET_FILE:degraded>)
+            endif()
+        endif()
+        add_test(NAME camera_fields COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/pal-fields/study.py)
         if(DG_VIDEO_STUDY)
             add_test(NAME video_study COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/experiments/video-study/check.py $<TARGET_FILE_DIR:title>)
