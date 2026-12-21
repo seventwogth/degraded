@@ -86,6 +86,8 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/reference.py $<TARGET_FILE:degraded>)
         add_test(NAME fields_reference COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fields.py $<TARGET_FILE:degraded>)
+        add_test(NAME vhs_geometry COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/vhs/geometry.py $<TARGET_FILE:degraded> --check)
         add_test(NAME vhs_playback COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/vhs.py $<TARGET_FILE:degraded>)
         add_test(NAME video_input COMMAND ${Python3_EXECUTABLE}

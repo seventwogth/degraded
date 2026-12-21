@@ -31,10 +31,15 @@ def check(root):
     rgb[1,8:16,22:26] = 8
     rgb.tofile(raw)
     raw.with_suffix('.json').write_text(json.dumps(dict(width=32, height=24, fps=50, fields=4)))
-    render(raw, root/'camera.mp4', '--keep', root/'recording', '--decay-ms', '32')
+    render(raw, root/'camera.mp4', '--keep', root/'recording', '--decay-ms', '32',
+           '--vhs-scar', '48.02', '5.05', '.06', '--tracking-um', '-2')
     verify(root/'camera.mp4', 4, 50)
     recorded = root/'recording'
-    assert json.loads((recorded/'take.json').read_text())['source_height'] == 256
+    settings = json.loads((recorded/'take.json').read_text())
+    assert settings['source_height'] == 256
+    assert settings['vhs_scar'] == [48.02, 5.05, .06] and settings['tracking_um'] == -2
+    traces = np.genfromtxt(recorded/'vhs.csv', delimiter=',', names=True)
+    assert (traces['cross_um'] == -2).all() and traces['scar_length'].max() > 0
     assert (recorded/'playback.f32').stat().st_size == 4*480000*4
     frames = np.fromfile(recorded/'crt.rgb', np.uint8).reshape(4,576,768,3)
     np.testing.assert_array_equal(frames[-1], np.asarray(Image.open(recorded/'crt.png')))

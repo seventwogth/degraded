@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Одна лента, две траектории · PAL VHS</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f1e9;color:#1c302b;font:16px/1.5 system-ui,sans-serif}
+main{max-width:960px;padding:28px 22px;margin:auto}
+header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header{border-bottom:2px solid;padding-bottom:10px;font:600 14px monospace;letter-spacing:.04em}
+h1{font-size:clamp(30px,5vw,46px);letter-spacing:-.04em;line-height:1.12;margin:22px 0 12px}
+p{max-width:800px;margin:0 0 16px}
+button{flex:1;cursor:pointer;background:transparent;color:inherit;font:600 16px system-ui;padding:12px 8px;border:1px solid #8d988d;border-radius:5px}
+button[aria-pressed=true]{background:#22483f;color:white;border-color:#22483f}
+#decks{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+article{background:#132d27;color:#f2f4ea;border-radius:6px;padding:16px}
+h2{font-size:20px;margin:0}
+b{color:#b0e8c7}
+small{font-size:14px}
+svg{width:100%;display:block;margin:8px 0}
+svg text{font:12px system-ui;fill:#cee1d7}
+.band{height:52px;overflow:hidden;margin:5px 0 12px;background-size:100% 5760%;image-rendering:pixelated;border-radius:2px}
+.foot{border-top:1px solid #426156;padding-top:10px}
+#summary{min-height:46px}
+@media(max-width:660px){main{padding:16px 12px}#decks{grid-template-columns:1fr}article{padding:12px}button{font-size:14px}}
+</style>
+<main>
+  <header><span>DEGRADED</span><span>PAL VHS / ТРЕКИНГ</span></header>
+  <h1>Одна лента, две траектории</h1>
+  <p>На ленте есть пятно диаметром 120 мкм. Сравните два аппарата на одной паре полей. Переключите ленту, чтобы отделить след пятна от шума при смещении головки.</p>
+  <nav aria-label="Состояние ленты">
+    <button>Целая лента</button><button>С повреждением</button>
+  </nav>
+  <div id="decks"></div>
+  <p id="summary" aria-live="polite"></p>
+  <small>На схеме дорожки повёрнуты горизонтально. Зелёные линии показывают ход центра головки, оранжевые отрезки — пересечения с пятном. Под схемой увеличены по вертикали десять строк каждого поля. Длины выпадений измерены в отсчётах при 24 МГц.</small>
+</main>
+<script>
+const {tracks,rows,across}=/* SCANS */;
+const buttons=[...document.querySelectorAll("button")];
+const panels=document.getElementById("decks");
+const fmt=x=>x.toFixed(3).replace(".",",");
+function draw(spot){
+  buttons.forEach((b,i)=>b.setAttribute("aria-pressed",i===spot));
+  panels.replaceChildren();
+  for (let deck=0;deck<2;deck++){
+    const t=tracks[deck*2+spot];
+    const panel=document.createElement("article");
+    const traces=rows.map((_,j)=>{
+      const y=49*j+deck*23.52-across;
+      const half=spot?Math.sqrt(Math.max(0,3600-y*y)):0;
+      return `<text x="-169" y="${y-6}">Поле ${j+1}</text>
+        <path stroke="#8ed9b1" stroke-width="2" d="M-170 ${y}H170"/>
+        <path stroke="#ffb17c" stroke-width="4" d="M${-half} ${y}H${half}"/>`;
+    }).join("");
+    const bands=rows.map((row,j)=>`<div class="row"><small>Поле ${j+1}</small><b>${t.counts[j]} отсч.</b></div>
+      <div class="band" style="background-position:0 ${100*(row-5)/566}%"></div>`).join("");
+    panel.innerHTML=`<div class="row"><h2>Аппарат ${deck?"Б":"А"}</h2><b>${deck?"+23,52":"0"} мкм</b></div>
+      <svg viewBox="-176 -74 352 155" role="img" aria-label="Траектории двух проходов головки">
+        <path d="M-170 ${-across}H170 M-170 ${49-across}H170" stroke="#729388" stroke-dasharray="3 4"/>
+        ${spot?'<circle r="60" fill="#604433" stroke="#ffb17c"/>':""}${traces}
+      </svg>${bands}
+      <div class="row foot"><small>Уровень ВЧ до выпадения</small><b>${fmt(t.contact)}</b></div>`;
+    panel.querySelectorAll(".band").forEach(el=>el.style.backgroundImage="url(data:image/png;base64,"+t.png+")");
+    panels.append(panel);
+  }
+  document.getElementById("summary").textContent=spot?
+    "У аппарата Б вторая головка проходит мимо повреждения. Из-за смещения перекрытие с дорожкой уменьшилось вдвое, поэтому на всей записи сильнее заметен шум.":
+    "На целой ленте оба аппарата читают поля без выпадений. Снижение уровня ВЧ на аппарате Б осталось. Его вызывает смещение трекинга.";
+}
+buttons.forEach((b,i)=>b.onclick=()=>draw(i));
+draw(1);
+</script>
+</html>

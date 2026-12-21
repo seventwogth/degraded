@@ -69,6 +69,15 @@ def check(root):
     _, same = play('same', 'worn', '--dropouts', '10', '--seed', '92')
     _, swapped = play('swapped', 'sp', '--dropouts', '10', '--tape-seed', '2')
     assert gaps(custom) == gaps(same) != gaps(swapped)
+    _, scar = play('scar', 'sp', '--vhs-scar', '48.02', '5.05', '.06', '--compensate',
+                   '--dropouts', '10')
+    assert gaps(scar) == gaps(custom)
+    assert sum(int(r['scar_length']) > 0 for r in scar) == 2
+    for r in scar:
+        if int(r['scar_length']):
+            a, b = int(r['drop_first']), int(r['scar_first'])
+            covered = set(range(a, a+int(r['drop_length']))) | set(range(b, b+int(r['scar_length'])))
+            assert int(r['replaced']) == len(covered)
     assert any(int(custom[i-1]['drop_length']) and int(custom[i]['drop_length']) and
                abs(int(custom[i-1]['drop_first'])-int(custom[i]['drop_first'])) < 60
                for i in range(6,576,6) if i != 288)
@@ -114,7 +123,10 @@ def check(root):
     assert abs((r[210]/r[730])**2.2 - 4) < .2
     assert r[450] == 0
     for flags in (['--vhs','sp'], ['--pal03','50i','--compensate'], ['--pal03','50i','--vhs','unknown'],
-                  ['--pal03','50i','--dropouts','0'], ['--pal03','50i','--vhs','sp','--dropouts','11']):
+                  ['--pal03','50i','--dropouts','0'], ['--pal03','50i','--vhs','sp','--dropouts','11'],
+                  ['--pal03','50i','--tracking-um','0'], ['--pal03','50i','--vhs','sp','--tracking-um','50'],
+                  ['--pal03','50i','--vhs','sp','--vhs-scar','1','1','0'],
+                  ['--pal03','50i','--vhs','sp','--vhs-scar','1','13','1']):
         assert subprocess.run([exe,*flags,'--out',root/'invalid'],stderr=subprocess.DEVNULL).returncode == 2
 
 

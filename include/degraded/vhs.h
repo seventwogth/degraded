@@ -6,6 +6,12 @@
 #include <stdint.h>
 
 typedef enum { DG_VHS_SP=1, DG_VHS_WORN, DG_VHS_TRACKING } dg_vhs_profile;
+// A circular defect on the unwrapped PAL SP tape. Coordinates start at
+// the beginning of the first scan. Radius zero disables the defect.
+typedef struct {
+    double x_mm,y_mm,radius_mm;
+} dg_vhs_scar;
+
 typedef struct {
     dg_vhs_profile profile;
     uint32_t tape_seed, player_seed;
@@ -14,6 +20,8 @@ typedef struct {
     double dropouts; // expected defect starts per field (0..10) when custom
     double instability; // 0 = reference transport, up to 2
     double event_rate; // mean incident attempts per second at 50 fields/s
+    dg_vhs_scar scar;
+    double tracking_um; // Static offset normal to the track, -49..49 um.
 } dg_vhs_options;
 
 typedef struct {
@@ -23,6 +31,10 @@ typedef struct {
     bool switching;
     double crease,slip,fade; // local strength of the three disturbances
     double sync_gain,burst_gain,burst_error; // porch amplitudes and phase error (rad)
+    uint32_t track;
+    double x_mm,y_mm; // Head centre at the start of the active window.
+    double cross_um,overlap;
+    unsigned scar_first,scar_length; // Explicit defect, separate from random damage.
 } dg_vhs_trace;
 
 typedef bool (*dg_vhs_probe)(void *context,const dg_vhs_trace *trace);

@@ -309,6 +309,8 @@ def main():
     p.add_argument('--device-seed', type=seed_value, help='fixed sensor pattern, uint32 or random')
     p.add_argument('--tape-seed', type=seed_value, help='physical tape defects, uint32 or random')
     p.add_argument('--dropouts', type=float, help='override VHS damage, 0..10 defect starts per field')
+    p.add_argument('--vhs-scar', type=float, nargs=3, metavar=('X_MM','Y_MM','RADIUS_MM'))
+    p.add_argument('--tracking-um', type=float, help='offset across an SP track in micrometres')
     p.add_argument('--instability', type=float, help='VHS transport and sync faults, 0..2, 0 for reference')
     p.add_argument('--event-rate', type=float, help='incident attempts per second, 0..12, 0 for steady wear')
     p.add_argument('--compensate', action='store_true')
@@ -334,8 +336,14 @@ def main():
     if a.screen == 'direct' and (a.decay_ms is not None or a.exposure_ms is not None):
         p.error('screen controls require --screen crt')
     if a.vhs == 'off' and (a.compensate or any(x is not None for x in
-                           (a.tape_seed, a.dropouts, a.instability, a.event_rate))):
+                           (a.tape_seed, a.dropouts, a.instability, a.event_rate, a.vhs_scar, a.tracking_um))):
         p.error('tape controls require VHS')
+    if a.tracking_um is not None and not -49 <= a.tracking_um <= 49:
+        p.error('--tracking-um must be between -49 and 49')
+    if a.vhs_scar:
+        x, y, radius = a.vhs_scar
+        if not (0 <= x < math.inf and 0 <= y <= 12.65 and 0 < radius <= 12.65):
+            p.error('--vhs-scar expects x >= 0, y in 0..12.65 and radius in (0,12.65] mm')
     if a.event_rate and not a.instability:
         p.error('events require positive --instability')
     if a.output.suffix.lower() not in ('.mp4', '.png') or a.output.resolve() == a.input.resolve():
@@ -369,6 +377,10 @@ def main():
                 flags += ['--tape-seed', str(a.tape_seed)]
             if a.dropouts is not None:
                 flags += ['--dropouts', str(a.dropouts)]
+            if a.vhs_scar:
+                flags += ['--vhs-scar', *map(str, a.vhs_scar)]
+            if a.tracking_um is not None:
+                flags += ['--tracking-um', str(a.tracking_um)]
             if a.compensate:
                 flags.append('--compensate')
         if a.screen == 'crt':
@@ -386,6 +398,7 @@ def main():
                 settings.setdefault('device_seed', 1)
             if a.vhs != 'off':
                 settings.setdefault('tape_seed', 1)
+                settings.update(vhs_scar=a.vhs_scar, tracking_um=a.tracking_um)
             (folder/'take.json').write_text(json.dumps(settings, indent=2)+'\n')
         subprocess.run([a.exe.resolve(), '--out', folder, '--seed', str(a.seed),
                         '--pal03', *flags], check=True, stdout=subprocess.DEVNULL)

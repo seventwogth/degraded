@@ -234,6 +234,38 @@ static uint32_t damage(dg_vhs_trace *t,uint32_t track,unsigned row,const dg_vhs_
     return 0;
 }
 
+// Unwrap the drum. The projection of the longitudinal advance onto
+// the track normal is the pitch. One complete scan lasts one PAL field.
+static void scan(dg_vhs_trace *t,const dg_vhs_scar *scar,uint64_t origin,int left,int right) {
+    const double step=4850./DG_PAL_RATE,advance=23.39/50;
+    const double sn=.049/advance,cs=sqrt(1-sn*sn);
+    double along=(t->start-origin+ACTIVE)*step;
+    double normal=t->cross_um*.001;
+    t->x_mm=t->track*advance+along*cs+normal*sn;
+    t->y_mm=along*sn-normal*cs;
+    if (!scar->radius_mm) return;
+
+    // Intersect the head centreline with the disk, in samples. Clip before
+    // converting to integers. The upper bound is exclusive.
+    double dx=scar->x_mm-t->x_mm,dy=scar->y_mm-t->y_mm;
+    double across=dx*sn-dy*cs;
+    if (fabs(across)>=scar->radius_mm) return;
+    double centre=dx*cs+dy*sn;
+    double half=sqrt(scar->radius_mm*scar->radius_mm-across*across);
+    int a=(int)clip(ceil((centre-half)/step),left,right);
+    int b=(int)clip(ceil((centre+half)/step),left,right);
+    if (a<b) {
+        t->scar_first=(unsigned)a;
+        t->scar_length=(unsigned)(b-a);
+    }
+}
+
+static double depth_at(unsigned j,unsigned first,unsigned length) {
+    if (j<first || j>=first+length) return 0;
+    unsigned n=j-first;
+    return fmin(1,fmin((n+1)/10.,(length-n)/22.));
+}
+
 static bool play_line(void *context,const dg_pal_line *l) {
     deck *d=context;
     if (!l->field || dg_pal625_row(l->number-1)<0) return true;
@@ -284,6 +316,7 @@ static bool play_line(void *context,const dg_pal_line *l) {
         cross+=d->servo*(.36+.71*t+.17*d->flutter)
               +instability*(.048*d->flutter+.06*d->wander);
     }
+    cross+=d->opt.tracking_um/49;
     double overlap=clip(1-fabs(remainder(cross,2))/.96,0,1);
     double loss=1-overlap;
     double unlock=loss*loss*loss*loss;
@@ -304,7 +337,9 @@ static bool play_line(void *context,const dg_pal_line *l) {
         if (switching) offset+=instability*(48*d->pressure+41*noise(&transport));
     }
     dg_vhs_trace trace={.start=l->start,.offset=offset,.contact=contact,.switching=switching,
-        .crease=crease,.slip=stall,.fade=fade,.sync_gain=1,.burst_gain=1};
+        .crease=crease,.slip=stall,.fade=fade,.sync_gain=1,.burst_gain=1,
+        .track=track,.cross_um=cross*49,.overlap=overlap};
+    scan(&trace,&d->opt.scar,l->origin,left,right);
     if (instability) porch(d,&trace,l,&transport);
     uint32_t tape=0;
     if (d->opt.custom_dropouts) tape=damage(&trace,track,row,&d->opt,left,right);
@@ -333,16 +368,17 @@ static bool play_line(void *context,const dg_pal_line *l) {
     double roughness=0,record=0,playback=0;
     for (int j=0;j<W;++j) {
         double p=j-offset-slope*(j/(double)W-.5);
-        bool missing=(unsigned)j>=trace.first && (unsigned)j<trace.first+trace.length;
+        double depth=depth_at((unsigned)j,trace.first,trace.length);
+        if (trace.scar_length)
+            depth=fmax(depth,depth_at((unsigned)j,trace.scar_first,trace.scar_length));
         roughness=.982*roughness+.19*noise(&rng);
         double envelope=clip(contact+(.028+unlock*.17)*roughness,.001,1);
         double spur=0;
-        if (missing) {
-            unsigned n=(unsigned)j-trace.first;
-            double depth=fmin(1,fmin((n+1)/10.,(trace.length-n)/22.));
+        if (depth>0) {
             envelope*=1-.999*depth;
             // Some gaps capture a weaker carrier, others only expose noise.
-            if (tape&16) spur=(tape&8 ? 4.88 : 3.96)*j;
+            if ((tape&16) && (unsigned)j>=trace.first && (unsigned)j<trace.first+trace.length)
+                spur=(tape&8 ? 4.88 : 3.96)*j;
         }
 
         // Matched high shelf and inverse. Limiting in the FM channel
@@ -378,7 +414,8 @@ static bool play_line(void *context,const dg_pal_line *l) {
     int old_left=0,old_right=0;
     if (d->rows>=2) pal625_window(l->number-2,&old_left,&old_right);
     for (int j=left;j<right;++j) {
-        bool missing=(unsigned)j>=trace.first && (unsigned)j<trace.first+trace.length;
+        bool missing=((unsigned)j>=trace.first && (unsigned)j<trace.first+trace.length) ||
+                     ((unsigned)j>=trace.scar_first && (unsigned)j<trace.scar_first+trace.scar_length);
         double y=d->readout.y[j],a=d->readout.u[j],b=d->readout.v[j];
         if (missing && d->opt.compensate && j>=old_left && j<old_right) {
             y=past->y[j]; a=past->u[j]; b=past->v[j];
@@ -400,6 +437,9 @@ bool dg_vhs_play(const double *input,double *output,size_t count,
         !(options->instability>=0 && options->instability<=2) ||
         !(options->event_rate>=0 && options->event_rate<=12)) return false;
     if (options->custom_dropouts && !(options->dropouts>=0 && options->dropouts<=10)) return false;
+    const dg_vhs_scar *scar=&options->scar;
+    if (!(fabs(options->tracking_um)<=49 && scar->radius_mm>=0 && scar->radius_mm<=12.65 &&
+          isfinite(scar->x_mm) && scar->x_mm>=0 && scar->y_mm>=0 && scar->y_mm<=12.65)) return false;
     for (size_t n=0;n<count;++n)
         if (!isfinite(input[n]) || fabs(input[n])>FLT_MAX) return false;
     deck *d=calloc(1,sizeof(*d));

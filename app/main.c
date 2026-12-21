@@ -23,7 +23,7 @@ typedef struct {
     double exposure,decay;
     scene625 scene;
     dg_vhs_options vhs;
-    bool tape_seed_set,camera_seed_set,sensor_controls;
+    bool tape_seed_set,camera_seed_set,sensor_controls,tracking_set;
 } options;
 
 static void usage(FILE *f) {
@@ -34,6 +34,7 @@ static void usage(FILE *f) {
           "         [--pal03 black|50i|25p|image|video|replay] [--no-title]\n"
           "         [--display] [--crt-video] [--exposure-ms MS] [--decay-ms MS]\n"
           "         [--vhs sp|worn|tracking] [--tape-seed N] [--dropouts N] [--compensate]\n"
+          "         [--vhs-scar X_MM Y_MM RADIUS_MM] [--tracking-um -49..49]\n"
           "         [--instability 0..2] [--event-rate 0..12] [--flywheel]\n"
           "         [--camcorder] [--ccd-smear GAIN] (image or camcorder, 0..1)\n"
           "         [--frames N] (limit video to N complete PAL frames)\n"
@@ -128,6 +129,15 @@ static bool parse(options *o,int argc,char **argv) {
         } else if (!strcmp(key,"--dropouts")) {
             if (!number(arg,&o->vhs.dropouts) || o->vhs.dropouts<0 || o->vhs.dropouts>10) return false;
             o->vhs.custom_dropouts=true;
+        } else if (!strcmp(key,"--vhs-scar")) {
+            dg_vhs_scar *s=&o->vhs.scar;
+            if (s->radius_mm || !number(arg,&s->x_mm) || s->x_mm<0 ||
+                ++i==argc || !number(argv[i],&s->y_mm) || s->y_mm<0 || s->y_mm>12.65 ||
+                ++i==argc || !number(argv[i],&s->radius_mm) ||
+                s->radius_mm<=0 || s->radius_mm>12.65) return false;
+        } else if (!strcmp(key,"--tracking-um")) {
+            if (!number(arg,&o->vhs.tracking_um) || fabs(o->vhs.tracking_um)>49) return false;
+            o->tracking_set=true;
         } else if (!strcmp(key,"--instability")) {
             if (!number(arg,&o->vhs.instability) || o->vhs.instability<0 || o->vhs.instability>2) return false;
         } else if (!strcmp(key,"--event-rate")) {
@@ -209,7 +219,8 @@ static bool parse(options *o,int argc,char **argv) {
     if (o->vhs.event_rate<0) o->vhs.event_rate=o->vhs.instability ? 2.4 : 0;
     if (!o->vhs.instability && o->vhs.event_rate) return false;
     if (o->vhs.instability) o->flywheel=true;
-    if ((o->vhs.compensate || o->tape_seed_set || o->vhs.custom_dropouts) && !o->vhs.profile) return false;
+    if ((o->vhs.compensate || o->tape_seed_set || o->vhs.custom_dropouts ||
+         o->tracking_set || o->vhs.scar.radius_mm) && !o->vhs.profile) return false;
     o->vhs.player_seed=o->seed;
     if (o->no_title && o->scene!=SCENE_50I && o->scene!=SCENE_25P) return false;
     if (o->scene) return !o->drop_count && (o->image!=NULL)==(o->scene==SCENE_IMAGE)
@@ -247,6 +258,7 @@ static bool write_trace(const char *path,const result *res) {
     if (!f) { perror(path); return false; }
     bool ok=fputs("sample,offset_samples,contact,switching,drop_first,drop_length,replaced",f)>=0;
     if (res->flywheel) ok=ok && fputs(",crease,slip,fade,sync_gain,burst_gain,burst_error_rad",f)>=0;
+    ok=ok && fputs(",track,head_x_mm,head_y_mm,cross_um,overlap,scar_first,scar_length",f)>=0;
     ok=ok && fputc('\n',f)!=EOF;
     for (size_t i=0;ok && i<res->traces;++i) {
         const dg_vhs_trace *t=res->trace+i;
@@ -254,6 +266,8 @@ static bool write_trace(const char *path,const result *res) {
                    t->switching,t->first,t->length,t->replaced)>=0;
         if (res->flywheel) ok=ok && fprintf(f,",%.6f,%.6f,%.6f,%.6f,%.6f,%.6f",t->crease,
             t->slip,t->fade,t->sync_gain,t->burst_gain,t->burst_error)>=0;
+        ok=ok && fprintf(f,",%" PRIu32 ",%.9f,%.9f,%.6f,%.6f,%u,%u",t->track,
+            t->x_mm,t->y_mm,t->cross_um,t->overlap,t->scar_first,t->scar_length)>=0;
         ok=ok && fputc('\n',f)!=EOF;
     }
     return fclose(f)==0 && ok;
