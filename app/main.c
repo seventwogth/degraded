@@ -14,6 +14,12 @@
 #include <sys/stat.h>
 
 typedef struct {
+    const char *clip;
+    size_t from,start,count;
+    double peak;
+} vhs_edit;
+
+typedef struct {
     const char *out, *input, *image, *vhs_save;
     unsigned block, drop_first, drop_count, width, height, frames;
     uint32_t seed;
@@ -23,6 +29,8 @@ typedef struct {
     double exposure,decay;
     scene625 scene;
     dg_vhs_options vhs;
+    vhs_edit *edits;
+    size_t edit_count;
     bool tape_seed_set,camera_seed_set,sensor_controls,tracking_set;
 } options;
 
@@ -36,6 +44,8 @@ static void usage(FILE *f) {
           "         [--vhs sp|worn|tracking] [--tape-seed N] [--dropouts N] [--compensate]\n"
           "         [--vhs-save NEW.dgv] [--vhs-scar X_MM Y_MM RADIUS_MM] [--tracking-um -49..49]\n"
           "         [--chroma-2h] (VHS playback colour comb filter)\n"
+          "         [--vhs-erase START_MS LENGTH_MS PEAK]\n"
+          "         [--vhs-write CLIP.dgv FROM_MS START_MS LENGTH_MS PEAK]\n"
           "         [--instability 0..2] [--event-rate 0..12] [--flywheel]\n"
           "         [--camcorder] [--ccd-smear GAIN] (image or camcorder, 0..1)\n"
           "         [--frames N] (limit video to N complete PAL frames)\n"
@@ -53,6 +63,8 @@ static void usage(FILE *f) {
           "CRT: --crt-video adds crt.rgb (768x576 RGB24, 50 fps) to --display.\n"
           "VHS: PAL-03 only. --seed sets player and channel noise.\n"
           "     --pal03 tape --input FILE.dgv reads saved tracks. Tape damage is stored.\n"
+          "     Edits run in order on a loaded tape. Use --vhs-save NEW.dgv to keep them.\n"
+          "     Peak is a relative field (0 unchanged, 3 full). Move clips by whole 40 ms frames.\n"
           "     --dropouts overrides tape damage (0..10 starts per field).\n"
           "     --instability enables transport faults and TV hold. Event rate is per second.\n"
           "     --flywheel keeps the receiver running through damaged sync on replay.\n"
@@ -89,6 +101,15 @@ static bool parse_seed(const char *arg,uint32_t *seed) {
     return true;
 }
 
+static bool tape_time(const char *arg,size_t *sample) {
+    double ms;
+    if (!number(arg,&ms) || ms<0) return false;
+    double n=round(ms*(DG_PAL_RATE/1000));
+    if (n>=SIZE_MAX/sizeof(double)) return false;
+    *sample=(size_t)n;
+    return true;
+}
+
 static bool parse(options *o,int argc,char **argv) {
     for (int i=1;i<argc;++i) {
         const char *key=argv[i];
@@ -122,6 +143,15 @@ static bool parse(options *o,int argc,char **argv) {
             else if (!strcmp(arg,"replay")) o->scene=SCENE_REPLAY;
             else if (!strcmp(arg,"tape")) o->scene=SCENE_TAPE;
             else return false;
+        } else if (!strcmp(key,"--vhs-erase") || !strcmp(key,"--vhs-write")) {
+            vhs_edit *e=&o->edits[o->edit_count++];
+            if (!strcmp(key,"--vhs-write")) {
+                e->clip=arg;
+                if (++i==argc || !tape_time(argv[i],&e->from) || ++i==argc) return false;
+                arg=argv[i];
+            }
+            if (!tape_time(arg,&e->start) || ++i==argc || !tape_time(argv[i],&e->count) ||
+                !e->count || ++i==argc || !number(argv[i],&e->peak) || e->peak<0) return false;
         } else if (!strcmp(key,"--vhs-save")) {
             if (o->vhs_save) return false;
             o->vhs_save=arg;
@@ -220,8 +250,9 @@ static bool parse(options *o,int argc,char **argv) {
     if (o->width && o->scene!=SCENE_VIDEO) return false;
     if (!o->width) { o->width=768; o->height=DG_PAL_ROWS; }
     if (o->camera.smear && o->scene!=SCENE_IMAGE && !o->camera.camcorder) return false;
-    if (o->scene==SCENE_TAPE && (o->vhs_save || o->tape_seed_set || o->vhs.custom_dropouts ||
-                                 o->vhs.scar.radius_mm)) return false;
+    if (o->edit_count && o->scene!=SCENE_TAPE) return false;
+    if (o->scene==SCENE_TAPE && ((o->vhs_save && !o->edit_count) || o->tape_seed_set ||
+                                 o->vhs.custom_dropouts || o->vhs.scar.radius_mm)) return false;
     if ((o->vhs_save || o->scene==SCENE_TAPE) && !o->vhs.profile) o->vhs.profile=DG_VHS_SP;
     if ((o->preview || o->vhs.profile || o->flywheel) && !o->scene) return false;
     if (!o->vhs.profile && (o->vhs.instability>=0 || o->vhs.event_rate>=0)) return false;
@@ -248,6 +279,18 @@ typedef struct {
     dg_vhs_trace *trace;
     size_t traces,trace_capacity;
 } result;
+
+static bool edit_tape(dg_vhs_tape *t,const vhs_edit *e) {
+    if (!e->clip) return dg_vhs_erase(t,e->start,e->count,e->peak);
+    dg_vhs_tape *clip=dg_vhs_load(e->clip);
+    if (!clip) {
+        fprintf(stderr,"Cannot load VHS clip: %s\n",e->clip);
+        return false;
+    }
+    bool ok=dg_vhs_overwrite(t,e->start,clip,e->from,e->count,e->peak);
+    dg_vhs_destroy(clip);
+    return ok;
+}
 
 static bool trace_line(void *context,const dg_vhs_trace *t) {
     result *res=context;
@@ -411,10 +454,18 @@ static bool save(const options *o,const double *source,size_t length,const resul
         int n=snprintf(paths[i],sizeof paths[i],"%s/%s",o->out,name);
         if (n<0 || (size_t)n>=sizeof paths[i]) return false;
         struct stat dst;
-        if (original && stat(paths[i],&dst)==0 && input.st_dev==dst.st_dev &&
-            input.st_ino==dst.st_ino) {
+        if (!original || stat(paths[i],&dst)!=0) continue;
+        if (input.st_dev==dst.st_dev && input.st_ino==dst.st_ino) {
             fprintf(stderr,"Output would overwrite input: %s\n",original);
             return false;
+        }
+        for (size_t j=0;j<o->edit_count;++j) {
+            const char *clip=o->edits[j].clip;
+            struct stat st;
+            if (clip && !stat(clip,&st) && st.st_dev==dst.st_dev && st.st_ino==dst.st_ino) {
+                fprintf(stderr,"Output would overwrite VHS clip: %s\n",clip);
+                return false;
+            }
         }
     }
     size_t count=length<DG_PAL_H ? length : DG_PAL_H;
@@ -441,10 +492,13 @@ int main(int argc,char **argv) {
                   .camera={.device_seed=1,.source_height=DEMO_LINES},
                   .decay=1,.exposure=40,.block=257,.seed=1,.sync_r=620,.sync_c_pf=510};
     if (argc==2 && !strcmp(argv[1],"--help")) { usage(stdout); return 0; }
-    if (!parse(&opts,argc,argv)) { usage(stderr); return 2; }
+    opts.edits=calloc((size_t)argc,sizeof(*opts.edits));
+    if (!opts.edits) return 1;
+    if (!parse(&opts,argc,argv)) { free(opts.edits); usage(stderr); return 2; }
     struct stat file;
     if (opts.vhs_save && stat(opts.vhs_save,&file)==0) {
         fprintf(stderr,"VHS image already exists: %s\n",opts.vhs_save);
+        free(opts.edits);
         return 1;
     }
     size_t length=(opts.scene ? DG_PAL_CYCLE : DEMO_LINES)*DG_PAL_H;
@@ -462,6 +516,12 @@ int main(int argc,char **argv) {
         if (!tape) {
             fputs("Cannot load VHS tape image.\n",stderr);
             goto done;
+        }
+        for (size_t i=0;i<opts.edit_count;++i) {
+            if (!edit_tape(tape,opts.edits+i)) {
+                fprintf(stderr,"VHS edit %zu failed. Check tape bounds and 40 ms alignment.\n",i+1);
+                goto done;
+            }
         }
     } else if (!source) {
         fputs("Cannot load or generate the source.\n",stderr);
@@ -497,6 +557,7 @@ int main(int argc,char **argv) {
         status=0;
     }
 done:
+    free(opts.edits);
     dg_vhs_destroy(tape);
     free(res.trace);
     free(res.playback);

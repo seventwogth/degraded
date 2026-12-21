@@ -20,7 +20,7 @@ elseif(DG_SANITIZE)
 endif()
 
 add_library(degraded_core STATIC src/signal.c src/pal.c src/pal625.c src/display.c src/crt.c
-    src/vhs.c src/vhs_record.c src/vhs_image.c
+    src/vhs.c src/vhs_record.c src/vhs_edit.c src/vhs_image.c
     src/tape.c src/head.c src/magnetic.c src/cassette.c src/audio.c)
 target_include_directories(degraded_core PUBLIC include)
 if(NOT MSVC)

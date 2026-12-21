@@ -1,5 +1,5 @@
 """Offline Degraded pipeline. Decode media at source resolution, then run the C signal path."""
-from argparse import ArgumentParser
+from argparse import Action, ArgumentParser
 from fractions import Fraction
 import json
 import math
@@ -18,6 +18,14 @@ ROOT = Path(__file__).resolve().parents[1]
 FFMPEG = ['ffmpeg', '-nostdin', '-v', 'error', '-y']
 STILLS = {'.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.exr', '.hdr'}
 DEGRADED = dict(source_height=256, sensor_noise=1., drift=1., lag=.18)
+
+
+class TapeEdit(Action):
+    """Keep erase and overwrite passes in command-line order."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        edits = getattr(namespace, self.dest) or []
+        edits.append([option_string, *values])
+        setattr(namespace, self.dest, edits)
 
 
 def seed_value(s):
@@ -305,6 +313,11 @@ def main():
         p.add_argument('--'+key, type=float)
     p.add_argument('--vhs', choices=['off','sp','worn','tracking'], default='sp')
     p.add_argument('--vhs-save', type=Path, help='also save the magnetic tracks to a new .dgv file')
+    p.add_argument('--vhs-erase', dest='edits', action=TapeEdit, nargs=3,
+                   metavar=('START_MS', 'LENGTH_MS', 'PEAK'), help='erase a .dgv region, peak 3 for full erase')
+    p.add_argument('--vhs-write', dest='edits', action=TapeEdit, nargs=5,
+                   metavar=('CLIP.dgv', 'FROM_MS', 'START_MS', 'LENGTH_MS', 'PEAK'),
+                   help='overwrite a .dgv region, offsets must differ by whole 40 ms frames')
     p.add_argument('--seed', type=seed_value, help='take and playback seed, uint32 or random')
     p.add_argument('--camera-seed', type=seed_value, help='independent camera take, uint32 or random')
     p.add_argument('--device-seed', type=seed_value, help='fixed sensor pattern, uint32 or random')
@@ -321,8 +334,12 @@ def main():
     from_tape = a.input.suffix.lower() == '.dgv'
     if a.vhs_save and (a.vhs_save.suffix.lower() != '.dgv' or a.vhs_save.exists()):
         p.error('--vhs-save needs a new .dgv file')
+    if a.edits and not from_tape:
+        p.error('VHS edits require a .dgv input')
     if from_tape:
-        if any(x is not None for x in (a.tape_seed, a.vhs_scar, a.dropouts, a.vhs_save)):
+        if a.vhs_save and not a.edits:
+            p.error('use --vhs-erase or --vhs-write to create a new version of a .dgv input')
+        if any(x is not None for x in (a.tape_seed, a.vhs_scar, a.dropouts)):
             p.error('the .dgv input already contains the recording and tape damage')
         if a.linear_rgb or a.start or a.randomize or a.degrade or any(getattr(a, k) is not None for k in
                 (*DEGRADED, 'camera_seed', 'device_seed', 'camera', 'input_size', 'input_fps', 'seconds',
@@ -378,6 +395,8 @@ def main():
         tmp = Path(work)
         folder = a.keep or tmp/'signals'
         flags = ['tape', '--input', a.input] if from_tape else prepare(a, tmp)
+        for edit in a.edits or ():
+            flags.extend(edit)
         if a.seconds:
             flags += ['--frames', str(round(a.seconds*25))]
         folder.mkdir(parents=True)
@@ -410,6 +429,8 @@ def main():
             settings = dict(seeds, vhs=a.vhs, instability=a.instability, event_rate=a.event_rate)
             if from_tape:
                 settings['vhs_input'] = str(a.input)
+                if a.edits:
+                    settings['vhs_edits'] = a.edits
             else:
                 settings.update({k: getattr(a,k) or 0 for k in DEGRADED}, dropouts=a.dropouts)
             if not from_tape and a.camera != 'off':

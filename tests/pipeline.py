@@ -47,6 +47,24 @@ def check(root):
         assert (recorded/name).read_bytes() == (root/'replay'/name).read_bytes()
     assert not (root/'replay'/'cvbs.f32').exists()
     assert 'tape_seed' not in json.loads((root/'replay'/'take.json').read_text())
+    # Relocate the first frame one frame forward. The low carrier advances
+    # by 45 degrees in 625 lines. A later erase must win on overlap.
+    edited = root/'edited.dgv'
+    edit = ['--vhs-write', str(root/'movie.dgv'), '0', '40', '40', '3',
+            '--vhs-erase', '60', '4', '3']
+    render(root/'movie.dgv', root/'edit.png', '--keep', root/'edit', *edit, '--vhs-save', edited)
+    assert sum(json.loads((root/'edit'/'take.json').read_text())['vhs_edits'], []) == edit
+    def tracks(path):
+        data = path.read_bytes()
+        assert data[:8] == b'DGVHS\0\1\0'
+        return np.frombuffer(data[-4*480000*8:], '<i2').reshape(2, 960000, 4)
+    old, new = tracks(root/'movie.dgv'), tracks(edited)
+    np.testing.assert_array_equal(new[0], old[0])
+    expected = old[0].copy()
+    uv = old[0, :, 2:].astype(float)
+    expected[:, 2:] = np.rint(uv @ np.array([[1, 1], [-1, 1]])/np.sqrt(2))
+    expected[480000:576000] = 0
+    np.testing.assert_array_equal(new[1], expected)
     assert (recorded/'playback.f32').stat().st_size == 4*480000*4
     frames = np.fromfile(recorded/'crt.rgb', np.uint8).reshape(4,576,768,3)
     np.testing.assert_array_equal(frames[-1], np.asarray(Image.open(recorded/'crt.png')))

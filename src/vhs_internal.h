@@ -11,6 +11,20 @@ static const double vhs_pitch_um=49, vhs_advance_mm=23.39/50, vhs_step_mm=4850./
 
 typedef struct { double y[W],u[W],v[W]; } components;
 typedef struct { int16_t i,q,u,v; } vhs_point;
+
+// In increasing order of switching field. Each layer ends at a cumulative
+// fraction of UINT16_MAX. A NULL waveform is a demagnetised population.
+typedef struct {
+    uint16_t limit;
+    vhs_point *points;
+} vhs_layer;
+
+// Only mixed regions need extra storage. Spans are disjoint and ordered.
+typedef struct vhs_span {
+    struct vhs_span *next;
+    size_t start,count,layers;
+    vhs_layer layer[];
+} vhs_span;
 typedef struct {
     uint64_t start,origin;
     double burst_v,burst_rad;
@@ -26,6 +40,7 @@ struct dg_vhs_tape {
     size_t count,lines,blank_count;
     vhs_line *line;
     vhs_point *point;
+    vhs_span *spans;
     float *blank;
 };
 
@@ -39,5 +54,8 @@ static inline double vhs_phase(uint64_t n,const vhs_line *line) {
 void vhs_lowpass(double *h,double mhz);
 bool vhs_valid_medium(const dg_vhs_tape *t);
 bool vhs_layout(const dg_vhs_tape *t,size_t *blank);
+vhs_span *vhs_span_create(size_t start,size_t count,size_t layers);
+void vhs_spans_destroy(vhs_span *span);
+void vhs_project(dg_vhs_tape *t,const vhs_span *span);
 
 #endif

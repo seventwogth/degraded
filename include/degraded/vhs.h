@@ -49,7 +49,7 @@ typedef struct {
 
 typedef bool (*dg_vhs_probe)(void *context,const dg_vhs_trace *trace);
 
-// Immutable PAL SP medium. One slant track per 20 ms field. Record copies
+// PAL SP medium. One slant track per 20 ms field. Record copies
 // the material settings and stores the two magnetic bands at 24 MHz.
 // Profile selects the recording bandwidth and default damage at write time.
 typedef struct dg_vhs_tape dg_vhs_tape;
@@ -59,6 +59,14 @@ size_t dg_vhs_count(const dg_vhs_tape *tape);
 // Save to a new path. Load returns NULL on unsupported or malformed images.
 bool dg_vhs_save(const dg_vhs_tape *tape,const char *path);
 dg_vhs_tape *dg_vhs_load(const char *path);
+// Edit [start,start+count) on the 24 MHz recording grid between passes.
+// Peak is a nonnegative relative field (0 preserves, 3 replaces all).
+// A weak pass switches only part of the material. Error leaves tape intact.
+bool dg_vhs_erase(dg_vhs_tape *tape,size_t start,size_t count,double peak);
+// Transfer the source's magnetic bands, retaining destination timing and
+// damage. Offsets must differ by whole PAL frames. Overlap is allowed.
+bool dg_vhs_overwrite(dg_vhs_tape *tape,size_t start,const dg_vhs_tape *source,
+                      size_t from,size_t count,double peak);
 // Output has exactly dg_vhs_count(tape) samples. Each call starts a new
 // pass. Player profile, tracking, seed, transport and compensation can vary.
 // Tape seed, dropouts and scar always come from the medium.

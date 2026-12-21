@@ -17,6 +17,7 @@ typedef struct {
 
 void dg_vhs_destroy(dg_vhs_tape *t) {
     if (!t) return;
+    vhs_spans_destroy(t->spans);
     free(t->line);
     free(t->blank);
     free(t->point);
