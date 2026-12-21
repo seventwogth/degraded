@@ -42,6 +42,23 @@ def check(exe, root):
         np.testing.assert_array_equal(a[col], b[col])
     assert not np.array_equal(a["offset_samples"], b["offset_samples"])
 
+    # The chroma delay must ignore both current and old damaged samples.
+    # Concealment uses a different buffer further along the signal path.
+    filtered = run("filtered", *load, "--vhs", "sp", "--seed", 101, "--tracking-um", 12,
+                   "--chroma-2h", "--compensate")
+    comb = np.genfromtxt(filtered/"vhs.csv", names=True, delimiter=",")
+    j = np.arange(1248)
+    bad = np.zeros((576, 1248), bool)
+    for key in ("scar", "drop"):
+        pos = j-b[key+"_first"][:, None]
+        bad |= (pos >= 0) & (pos < b[key+"_length"][:, None])
+    mid = np.r_[3:284, 290:572]
+    expected = (~(bad[mid] | bad[mid-2])).sum(axis=1)
+    np.testing.assert_array_equal(comb["comb_samples"][mid], expected)
+    np.testing.assert_array_equal(comb["replaced"][mid], bad[mid].sum(axis=1))
+    for key in ("main_rf", "mixed_rf", "side_chroma", "offset_samples"):
+        np.testing.assert_array_equal(comb[key], b[key])
+
     # Reverse only the FM phase of the second track in a test copy.
     # A coherent pickup must change its output on the first track even
     # though neither individual RMS amplitude has changed.

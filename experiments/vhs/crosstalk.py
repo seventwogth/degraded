@@ -17,14 +17,14 @@ W = 1248
 OFFSETS = (-23.52, 0, 12, 23.52, 35.28, 49)
 
 
-def signal(black, stripes):
+def signal(black, stripes, *, edge=None):
     """Keep the PAL timing and bursts. Both recordings have the same grey field 1."""
     x = black.copy().reshape(625, H)
     for i in [*range(22, 310), *range(335, 623)]:
         j = np.arange(768 if i == 22 else 0, 480 if i == 622 else W)
         y = .35
         if stripes and i >= 335:
-            bar = (j*6)//W
+            bar = (j*6)//W if edge is None else 3*(j >= edge(i))
             carrier = 2*np.pi*4433618.75*(H*i+252+j)/RATE
             y = (.35 + .07*(-1.)**bar + .16*(-1.)**(bar//2)*np.sin(carrier)
                  + .12*(-1.)**(bar+i)*np.cos(carrier))
@@ -92,6 +92,16 @@ def check_side(points, rows, shift):
         np.testing.assert_allclose(target[key], abs(gain)*np.sqrt(power), rtol=0, atol=1e-9)
 
 
+def publish_tape(tape, out):
+    target = out/tape.name
+    try:
+        with target.open("xb") as dest, tape.open("rb") as src:
+            shutil.copyfileobj(src, dest)
+    except FileExistsError:
+        if not filecmp.cmp(tape, target, shallow=False):
+            raise FileExistsError(f"{target} contains a different recording. Choose a new --out.")
+
+
 def run_study(exe, root, out):
     def run(name, *flags):
         folder = root/name
@@ -149,13 +159,7 @@ def run_study(exe, root, out):
     if out:
         out.mkdir(parents=True, exist_ok=True)
         for tape, _, _ in recordings:
-            target = out/tape.name
-            try:
-                with target.open("xb") as dest, tape.open("rb") as src:
-                    shutil.copyfileobj(src, dest)
-            except FileExistsError:
-                if not filecmp.cmp(tape, target, shallow=False):
-                    raise FileExistsError(f"{target} contains a different recording. Choose a new --out.")
+            publish_tape(tape, out)
         with (out/"measurements.csv").open("w", newline="") as f:
             w = csv.writer(f)
             w.writerow(("offset_um", "main_rf", "side_rf", "side_chroma", "difference_mv"))

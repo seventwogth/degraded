@@ -18,6 +18,7 @@ typedef struct { int delta; unsigned lines; } result;
 static bool measure(void *context,const dg_vhs_trace *line) {
     result *r=context;
     CHECK(line->track==r->lines/288);
+    CHECK(!line->comb_samples && !line->chroma_in && !line->chroma_out);
     ++r->lines;
     int other=(int)line->track+r->delta;
     if (r->delta && other>=0 && other<2) {
@@ -26,6 +27,20 @@ static bool measure(void *context,const dg_vhs_trace *line) {
     } else {
         CHECK(!line->side_delta && !line->side_overlap && !line->side_rf && !line->side_chroma);
         CHECK(line->main_rf==line->mixed_rf);
+    }
+    return true;
+}
+
+static bool check_comb(void *context,const dg_vhs_trace *line) {
+    unsigned i=(*(unsigned *)context)++;
+    CHECK(isfinite(line->chroma_in) && isfinite(line->chroma_out));
+    if (i%288<2 || i==287 || i>=574) {
+        // New field or no PAL reference at its end.
+        CHECK(!line->comb_samples && line->chroma_in==line->chroma_out);
+    } else {
+        // The first active line (23) is missing its left half.
+        CHECK(line->comb_samples==(i==2 ? DG_PAL_WIDTH-DG_PAL_H/2 : DG_PAL_WIDTH));
+        CHECK(line->chroma_in>0 && line->chroma_out>0);
     }
     return true;
 }
@@ -67,6 +82,18 @@ int main(void) {
         CHECK(memcmp(again,first,sizeof first));
     }
     o.tracking_um=0;
+    CHECK(dg_vhs_replay(t,again,COUNT,&o,NULL,NULL));
+    CHECK(!memcmp(again,first,sizeof first));
+    unsigned lines=0;
+    o.chroma_2h=true;
+    CHECK(dg_vhs_replay(t,again,COUNT,&o,check_comb,&lines) && lines==576);
+    CHECK(memcmp(again,first,sizeof first));
+    for (int field=0;field<2;++field) {
+        int start=field*DG_PAL_FIELD;
+        int until=24*DG_PAL_H+field*DG_PAL_H/2+252;
+        CHECK(!memcmp(again+start,first+start,until*sizeof(double)));
+    }
+    o.chroma_2h=false;
     CHECK(dg_vhs_replay(t,again,COUNT,&o,NULL,NULL));
     CHECK(!memcmp(again,first,sizeof first));
     o.tracking_um=NAN;

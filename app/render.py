@@ -315,6 +315,7 @@ def main():
     p.add_argument('--instability', type=float, help='VHS transport and sync faults, 0..2, 0 for reference')
     p.add_argument('--event-rate', type=float, help='incident attempts per second, 0..12, 0 for steady wear')
     p.add_argument('--compensate', action='store_true')
+    p.add_argument('--chroma-2h', action='store_true', help='use the VHS playback colour comb filter')
     p.add_argument('--screen', choices=['crt','direct'], default='crt')
     a = p.parse_args()
     from_tape = a.input.suffix.lower() == '.dgv'
@@ -346,7 +347,7 @@ def main():
         p.error('--input-fps must be between 1 and 1000')
     if a.screen == 'direct' and (a.decay_ms is not None or a.exposure_ms is not None):
         p.error('screen controls require --screen crt')
-    if a.vhs == 'off' and (from_tape or a.vhs_save or a.compensate or any(x is not None for x in
+    if a.vhs == 'off' and (from_tape or a.vhs_save or a.compensate or a.chroma_2h or any(x is not None for x in
                            (a.tape_seed, a.dropouts, a.instability, a.event_rate, a.vhs_scar, a.tracking_um))):
         p.error('tape controls require VHS')
     if a.tracking_um is not None and not -49 <= a.tracking_um <= 49:
@@ -397,6 +398,8 @@ def main():
                 flags += ['--tracking-um', str(a.tracking_um)]
             if a.compensate:
                 flags.append('--compensate')
+            if a.chroma_2h:
+                flags.append('--chroma-2h')
         if a.screen == 'crt':
             flags.append('--crt-video' if a.output.suffix.lower()=='.mp4' else '--display')
             if a.decay_ms is not None:
@@ -418,7 +421,7 @@ def main():
                     settings.update(vhs_scar=a.vhs_scar)
                 if a.vhs_save:
                     settings['vhs_save'] = str(a.vhs_save)
-                settings.update(tracking_um=a.tracking_um, compensate=a.compensate)
+                settings.update(tracking_um=a.tracking_um, compensate=a.compensate, chroma_2h=a.chroma_2h)
             (folder/'take.json').write_text(json.dumps(settings, indent=2)+'\n')
         subprocess.run([a.exe.resolve(), '--out', folder, '--seed', str(a.seed),
                         '--pal03', *flags], check=True, stdout=subprocess.DEVNULL)

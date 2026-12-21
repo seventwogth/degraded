@@ -122,7 +122,8 @@ def check(root):
     r = rgb[72,:,0].astype(float)/255
     assert abs((r[210]/r[730])**2.2 - 4) < .2
     assert r[450] == 0
-    for flags in (['--vhs','sp'], ['--pal03','50i','--compensate'], ['--pal03','50i','--vhs','unknown'],
+    for flags in (['--vhs','sp'], ['--pal03','50i','--compensate'], ['--pal03','50i','--chroma-2h'],
+                  ['--pal03','50i','--vhs','unknown'],
                   ['--pal03','50i','--dropouts','0'], ['--pal03','50i','--vhs','sp','--dropouts','11'],
                   ['--pal03','50i','--tracking-um','0'], ['--pal03','50i','--vhs','sp','--tracking-um','50'],
                   ['--pal03','50i','--vhs','sp','--vhs-scar','1','1','0'],

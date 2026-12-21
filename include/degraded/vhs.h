@@ -22,6 +22,7 @@ typedef struct {
     double event_rate; // mean incident attempts per second at 50 fields/s
     dg_vhs_scar scar;
     double tracking_um; // Static offset normal to the track, -49..49 um.
+    bool chroma_2h; // Average recovered chroma with the input two lines earlier.
 } dg_vhs_options;
 
 typedef struct {
@@ -40,6 +41,10 @@ typedef struct {
     double main_rf,side_rf,mixed_rf,side_chroma;
     double side_overlap; // Sum over other recorded tracks in the aperture.
     int side_delta; // Strongest geometric overlap relative to track, 0 if absent.
+    // Only for chroma_2h. RMS of the full active U,V vector before/after
+    // the comb, including samples that bypass the filter.
+    double chroma_in,chroma_out;
+    unsigned comb_samples;
 } dg_vhs_trace;
 
 typedef bool (*dg_vhs_probe)(void *context,const dg_vhs_trace *trace);

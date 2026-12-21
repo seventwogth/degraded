@@ -35,6 +35,7 @@ static void usage(FILE *f) {
           "         [--display] [--crt-video] [--exposure-ms MS] [--decay-ms MS]\n"
           "         [--vhs sp|worn|tracking] [--tape-seed N] [--dropouts N] [--compensate]\n"
           "         [--vhs-save NEW.dgv] [--vhs-scar X_MM Y_MM RADIUS_MM] [--tracking-um -49..49]\n"
+          "         [--chroma-2h] (VHS playback colour comb filter)\n"
           "         [--instability 0..2] [--event-rate 0..12] [--flywheel]\n"
           "         [--camcorder] [--ccd-smear GAIN] (image or camcorder, 0..1)\n"
           "         [--frames N] (limit video to N complete PAL frames)\n"
@@ -93,6 +94,7 @@ static bool parse(options *o,int argc,char **argv) {
         const char *key=argv[i];
         if (!strcmp(key,"--loaded")) { o->loaded=true; continue; }
         if (!strcmp(key,"--compensate")) { o->vhs.compensate=true; continue; }
+        if (!strcmp(key,"--chroma-2h")) { o->vhs.chroma_2h=true; continue; }
         if (!strcmp(key,"--flywheel")) { o->flywheel=true; continue; }
         if (!strcmp(key,"--crt-video")) { o->crt_video=o->preview=true; continue; }
         if (!strcmp(key,"--display")) { o->preview=true; continue; }
@@ -227,7 +229,7 @@ static bool parse(options *o,int argc,char **argv) {
     if (o->vhs.event_rate<0) o->vhs.event_rate=o->vhs.instability ? 2.4 : 0;
     if (!o->vhs.instability && o->vhs.event_rate) return false;
     if (o->vhs.instability) o->flywheel=true;
-    if ((o->vhs.compensate || o->tape_seed_set || o->vhs.custom_dropouts ||
+    if ((o->vhs.compensate || o->vhs.chroma_2h || o->tape_seed_set || o->vhs.custom_dropouts ||
          o->tracking_set || o->vhs.scar.radius_mm) && !o->vhs.profile) return false;
     o->vhs.player_seed=o->seed;
     if (o->no_title && o->scene!=SCENE_50I && o->scene!=SCENE_25P) return false;
@@ -262,13 +264,14 @@ static bool play(const options *o,const dg_vhs_tape *tape,size_t length,result *
         dg_vhs_replay(tape,res->playback,length,&o->vhs,trace_line,res);
 }
 
-static bool write_trace(const char *path,const result *res) {
+static bool write_trace(const char *path,const result *res,bool comb) {
     FILE *f=fopen(path,"w");
     if (!f) { perror(path); return false; }
     bool ok=fputs("sample,offset_samples,contact,switching,drop_first,drop_length,replaced",f)>=0;
     if (res->flywheel) ok=ok && fputs(",crease,slip,fade,sync_gain,burst_gain,burst_error_rad",f)>=0;
     ok=ok && fputs(",track,head_x_mm,head_y_mm,cross_um,overlap,scar_first,scar_length",f)>=0;
     ok=ok && fputs(",side_delta,side_overlap,main_rf,side_rf,mixed_rf,side_chroma",f)>=0;
+    if (comb) ok=ok && fputs(",chroma_in,chroma_out,comb_samples",f)>=0;
     ok=ok && fputc('\n',f)!=EOF;
     for (size_t i=0;ok && i<res->traces;++i) {
         const dg_vhs_trace *t=res->trace+i;
@@ -280,6 +283,7 @@ static bool write_trace(const char *path,const result *res) {
             t->x_mm,t->y_mm,t->cross_um,t->overlap,t->scar_first,t->scar_length)>=0;
         ok=ok && fprintf(f,",%d,%.9f,%.9f,%.9f,%.9f,%.9f",t->side_delta,t->side_overlap,
             t->main_rf,t->side_rf,t->mixed_rf,t->side_chroma)>=0;
+        if (comb) ok=ok && fprintf(f,",%.9f,%.9f,%u",t->chroma_in,t->chroma_out,t->comb_samples)>=0;
         ok=ok && fputc('\n',f)!=EOF;
     }
     return fclose(f)==0 && ok;
@@ -425,7 +429,7 @@ static bool save(const options *o,const double *source,size_t length,const resul
     } else if (!write_png(paths[IMAGE],res->lines,res->count)) return false;
     const double *video=res->playback ? res->playback : source;
     if (res->playback && (!write_signal(paths[PLAYBACK],video,length) ||
-                          !write_trace(paths[TRACE],res))) return false;
+                          !write_trace(paths[TRACE],res,o->vhs.chroma_2h))) return false;
     return write_lines(paths[LINES],res)
         && write_scope_csv(paths[SAMPLES],video,count,&res->capture)
         && write_scope_svg(paths[PLOT],video,count,&res->capture)

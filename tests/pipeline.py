@@ -31,17 +31,18 @@ def check(root):
     rgb[1,8:16,22:26] = 8
     rgb.tofile(raw)
     raw.with_suffix('.json').write_text(json.dumps(dict(width=32, height=24, fps=50, fields=4)))
-    render(raw, root/'camera.mp4', '--keep', root/'recording', '--decay-ms', '32',
+    render(raw, root/'camera.mp4', '--keep', root/'recording', '--decay-ms', '32', '--chroma-2h',
            '--vhs-scar', '48.02', '5.05', '.06', '--tracking-um', '-2', '--vhs-save', root/'movie.dgv')
     verify(root/'camera.mp4', 4, 50)
     recorded = root/'recording'
     settings = json.loads((recorded/'take.json').read_text())
-    assert settings['source_height'] == 256
+    assert settings['source_height'] == 256 and settings['chroma_2h']
     assert settings['vhs_scar'] == [48.02, 5.05, .06] and settings['tracking_um'] == -2
     traces = np.genfromtxt(recorded/'vhs.csv', delimiter=',', names=True)
+    assert traces['comb_samples'].max() == 1248
     assert (traces['cross_um'] == -2).all() and traces['scar_length'].max() > 0
     render(root/'movie.dgv', root/'from-tape.png', '--keep', root/'replay',
-           '--tracking-um', '-2', '--decay-ms', '32')
+           '--tracking-um', '-2', '--decay-ms', '32', '--chroma-2h')
     for name in ('playback.f32', 'crt.png', 'vhs.csv'):
         assert (recorded/name).read_bytes() == (root/'replay'/name).read_bytes()
     assert not (root/'replay'/'cvbs.f32').exists()

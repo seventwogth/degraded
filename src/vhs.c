@@ -10,12 +10,18 @@ typedef struct {
 } incident;
 
 typedef struct {
+    double u[W],v[W];
+    int8_t sign[W]; // PAL switch, zero for unavailable colour.
+} chroma_line;
+
+typedef struct {
     const dg_vhs_tape *tape;
     double *output;
     dg_vhs_options opt;
     dg_vhs_probe probe;
     void *context;
     components signal, readout, history[2];
+    chroma_line comb[2];
     double post[2*RADIUS+1],scratch[W+2*RADIUS];
     double sn[W],cs[W],prior_i,prior_q,jitter;
     double drift,speed,slip,skew,flutter,pressure;
@@ -300,6 +306,23 @@ static bands pickup(const path *side,unsigned count,int j) {
     return out;
 }
 
+// With the target head's rotation removed, the other head turns by
+// 180 degrees in 2H. Delay the unfiltered input, never the average or
+// the later dropout replacement. A missing sample invalidates its tap.
+static void combine(chroma_line *delay,components *s,int j,int sign,dg_vhs_trace *trace) {
+    double u=s->u[j],v=s->v[j];
+    trace->chroma_in+=u*u+v*v;
+    if (sign && sign==delay->sign[j]) {
+        s->u[j]=.5*(u+delay->u[j]);
+        s->v[j]=.5*(v+delay->v[j]);
+        ++trace->comb_samples;
+    }
+    delay->sign[j]=(int8_t)sign;
+    delay->u[j]=u;
+    delay->v[j]=v;
+    trace->chroma_out+=s->u[j]*s->u[j]+s->v[j]*s->v[j];
+}
+
 static bool play_line(deck *d,const vhs_line *l) {
     bool worn=d->opt.profile!=DG_VHS_SP;
     bool tracking=d->opt.profile==DG_VHS_TRACKING;
@@ -313,6 +336,7 @@ static bool play_line(deck *d,const vhs_line *l) {
         d->rows=0;
         d->jitter=0;
         memset(d->history,0,sizeof d->history);
+        if (d->opt.chroma_2h) memset(d->comb,0,sizeof d->comb);
     }
     d->seen=true;
     d->origin=l->origin;
@@ -443,12 +467,20 @@ static bool play_line(deck *d,const vhs_line *l) {
         v_noise=.965*v_noise+hiss*noise(&rng);
         s->u[j]=gain*(c*u+b*v)+gate*u_noise;
         s->v[j]=gain*(c*v-b*u)+gate*v_noise;
+        if (d->opt.chroma_2h && j>=left && j<right) {
+            int sign=depth==0 && gate==1 ? l->sign : 0;
+            combine(&d->comb[d->rows%2],s,j,sign,&trace);
+        }
     }
     double n=right-left;
     trace.main_rf=sqrt(main_energy/n);
     trace.side_rf=sqrt(side_energy/n);
     trace.mixed_rf=sqrt(mixed_energy/n);
     trace.side_chroma=sqrt(chroma_energy/n);
+    if (d->opt.chroma_2h) {
+        trace.chroma_in=sqrt(trace.chroma_in/n);
+        trace.chroma_out=sqrt(trace.chroma_out/n);
+    }
 
     // Residual time-base error is a displacement of the recovered signal.
     // It cannot change the waveform already recorded by another machine.
