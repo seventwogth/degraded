@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Одна лента, две деки · TAPE-03</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#f3f1e9; color:#1c302b; font:17px/1.55 system-ui,sans-serif }
+  main { max-width:930px; margin:auto; padding:clamp(16px,5vw,54px) 20px }
+  header, footer, .readout { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap }
+  header, .readout { font:600 14px ui-monospace,monospace; letter-spacing:.03em }
+  header { border-bottom:2px solid; padding-bottom:12px }
+  h1 { font-size:clamp(31px,5vw,54px); line-height:1.1; letter-spacing:-.045em; margin:32px 0 15px }
+  p { margin:0 0 24px; max-width:720px }
+  nav { display:grid; grid-template-columns:repeat(4,1fr); gap:6px }
+  button { background:transparent; color:inherit; border:1px solid #8d988d; border-radius:5px;
+           cursor:pointer; padding:12px; text-align:left; font:inherit; font-weight:600 }
+  button:hover { border-color:#1c302b }
+  button[aria-pressed=true] { color:white; background:#22483f; border-color:#22483f }
+  small { display:block; font-size:14px; font-weight:400; opacity:.9 }
+  section { background:#132d27; color:#dfeae3; padding:22px; border-radius:6px; margin:10px 0 14px }
+  #mark { color:#ffb080 }
+  svg { width:100%; height:160px; margin:15px 0; background:linear-gradient(#a7dcc524 1px,transparent 1px) 0 0/100% 25% }
+  audio { width:100%; height:44px; vertical-align:top }
+  footer { font-size:15px }
+  footer button { padding:8px 14px }
+  a { color:inherit }
+  #note { margin-top:28px; font-size:16px }
+  @media(max-width:720px) { nav { grid-template-columns:1fr 1fr } section { padding:14px } svg { height:120px } }
+</style>
+<main>
+  <header><span>DEGRADED</span><span>TAPE-03 / ПРОТЯЖКА</span></header>
+  <h1>Одна лента, две деки</h1>
+  <p>Переключайте варианты во время звучания. Позиция на ленте сохраняется.
+     В длинной верхней ноте на третьей секунде слышно короткое выпадение.</p>
+  <nav aria-label="Варианты воспроизведения">
+    <button>Источник<small>До записи</small></button>
+    <button>Дека А<small>Ровный ход</small></button>
+    <button>Дека Б<small>Быстрее на 1%</small></button>
+    <button>Дека Б с биением<small>+1% и детонация</small></button>
+  </nav>
+  <section>
+    <div class="readout"><span id="position"></span><span id="mark"></span></div>
+    <svg viewBox="0 0 1000 200" preserveAspectRatio="none" role="img" aria-label="Пики амплитуды во времени">
+      <polygon fill="#9dddbe"/>
+      <line id="loss" y2="200" stroke="#ff9c62" stroke-width="3"/>
+      <line id="cursor" y2="200" stroke="white" stroke-width="2"/>
+    </svg>
+    <div id="players"></div>
+  </section>
+  <footer><button id="jump">К месту выпадения</button><a id="download" download>Скачать WAV</a></footer>
+  <p id="note">Оранжевая метка — повреждение на 142,875 мм. На деке Б головка проходит его раньше.
+     В последнем варианте колебания скорости специально усилены. В опыте слышны только ход ленты и локальная потеря уровня.</p>
+</main>
+<script>
+const tracks = /* TRACKS */;
+const centre = /* CENTRE */;
+const buttons = document.querySelectorAll("nav button");
+const find = id => document.getElementById(id);
+let active = 0;
+for (const [i, track] of tracks.entries()) {
+    const audio = new Audio(track.file);
+    audio.controls = true;
+    audio.hidden = true;
+    audio.preload = "auto";
+    find("players").append(audio);
+    track.audio = audio;
+    buttons[i].onclick = () => select(i);
+}
+
+// Display and navigation only. Every audio file was rendered by the C engine.
+function mm(track, t) {
+    const [speed, slow, low, fast, high] = track.drive;
+    const shift = (pct, hz) => hz ? pct/100*(1-Math.cos(2*Math.PI*hz*t))/(2*Math.PI*hz) : 0;
+    return speed*(t + shift(slow, low) + shift(fast, high));
+}
+function timeAt(track, distance) {
+    let lo = 0, hi = track.seconds;
+    for (let i=0; i<30; i++) {
+        const mid = (lo+hi)/2;
+        if (mm(track, mid) < distance) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+function line(id, x) {
+    find(id).setAttribute("x1", x);
+    find(id).setAttribute("x2", x);
+}
+function select(i) {
+    const prev = tracks[active], next = tracks[i];
+    const running = !prev.audio.paused;
+    const distance = mm(prev, prev.audio.currentTime);
+    prev.audio.pause();
+    prev.audio.hidden = true;
+    active = i;
+    buttons.forEach((b, j) => b.setAttribute("aria-pressed", i === j));
+    next.audio.hidden = false;
+    next.audio.muted = prev.audio.muted;
+    next.audio.volume = prev.audio.volume;
+    next.audio.playbackRate = prev.audio.playbackRate;
+    next.audio.currentTime = timeAt(next, distance);
+    if (running) next.audio.play();
+    find("download").href = next.file;
+    const points = side => next.peaks.map((v,k) => [
+        (1000*k/next.peaks.length).toFixed(2), (100+side*v/9).toFixed(2)
+    ].join(","));
+    document.querySelector("polygon").setAttribute("points", points(1).concat(points(-1).reverse()).join(" "));
+    const t = timeAt(next, centre);
+    line("loss", i ? 1000*t/next.seconds : -10);
+    find("mark").textContent = i ? "Выпадение · " + t.toFixed(4).replace(".",",") + " с" : "Без повреждения";
+}
+find("jump").onclick = () => {
+    const track = tracks[active];
+    track.audio.currentTime = timeAt(track, mm(tracks[0], 2.5));
+    track.audio.play();
+};
+function update() {
+    const track = tracks[active], t = track.audio.currentTime;
+    line("cursor", 1000*t/track.seconds);
+    find("position").textContent = mm(track, t).toFixed(2).replace(".",",") + " мм";
+    requestAnimationFrame(update);
+}
+select(1);
+update();
+</script>
+</html>

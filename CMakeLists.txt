@@ -6,7 +6,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 option(DG_BUILD_CLI "Build the offline renderer with PNG support" ON)
 option(DG_VIDEO_STUDY "Build the clip analysis and PAL title experiments" OFF)
-option(DG_REFERENCE_TESTS "Compare against PAL-01 using NumPy and Pillow" OFF)
+option(DG_REFERENCE_TESTS "Run signal and media reference tests with NumPy and Pillow" OFF)
 option(DG_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
@@ -19,7 +19,8 @@ elseif(DG_SANITIZE)
     message(FATAL_ERROR "DG_SANITIZE requires GCC or Clang")
 endif()
 
-add_library(degraded_core STATIC src/signal.c src/pal.c src/pal625.c src/display.c src/crt.c src/vhs.c)
+add_library(degraded_core STATIC src/signal.c src/pal.c src/pal625.c src/display.c src/crt.c src/vhs.c
+    src/tape.c src/head.c src/magnetic.c src/cassette.c src/audio.c)
 target_include_directories(degraded_core PUBLIC include)
 if(NOT MSVC)
     target_link_libraries(degraded_core PUBLIC m)
@@ -27,8 +28,10 @@ endif()
 
 if(DG_BUILD_CLI)
     find_package(PNG 1.6 REQUIRED)
-    add_executable(degraded app/main.c app/source.c app/video.c app/lens.c app/scope.c app/display.c)
+    add_executable(degraded app/main.c app/samples.c app/source.c app/video.c app/lens.c app/scope.c app/display.c)
     target_link_libraries(degraded PRIVATE degraded_core PNG::PNG)
+    add_executable(degraded_tape app/tape.c app/samples.c)
+    target_link_libraries(degraded_tape PRIVATE degraded_core)
 endif()
 
 if(DG_VIDEO_STUDY)
@@ -43,7 +46,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(name signal pal fields display)
+    foreach(name signal pal fields display tape head magnetic audio)
         add_executable(test_${name} tests/${name}.c)
         target_link_libraries(test_${name} PRIVATE degraded_core)
         add_test(NAME ${name} COMMAND test_${name})
@@ -69,6 +72,16 @@ if(BUILD_TESTING)
             message(FATAL_ERROR "PAL reference tests need NumPy and Pillow in ${Python3_EXECUTABLE}. "
                 "Install experiments/pal/requirements.txt or set -DPython3_EXECUTABLE=/path/to/python.")
         endif()
+        add_test(NAME tape_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/tape/study.py $<TARGET_FILE:degraded_tape> --check)
+        add_test(NAME head_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/tape/heads.py $<TARGET_FILE:degraded_tape> --check)
+        add_test(NAME cassette_image COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/cassette.py $<TARGET_FILE:degraded_tape>)
+        add_test(NAME audio_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/tape/noise.py $<TARGET_FILE:degraded_tape> --check)
+        add_test(NAME magnetic_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/tape/magnetic.py $<TARGET_FILE:degraded_tape> --check)
         add_test(NAME pal_reference COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/reference.py $<TARGET_FILE:degraded>)
         add_test(NAME fields_reference COMMAND ${Python3_EXECUTABLE}

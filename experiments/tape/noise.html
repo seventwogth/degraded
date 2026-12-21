@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Что слышит детектор · TAPE-04</title>
+<style>
+/* STYLE */
+  .axis {position:relative;margin:28px 21px 30px 38px;height:168px;color:#c3d6cd;font:13px monospace}
+  .axis span {position:absolute;transform:translate(-50%,-50%);white-space:nowrap}
+  .values {display:grid;grid-template-columns:repeat(3,1fr);text-align:center;
+           border-top:1px solid #426156;padding-top:10px;font-variant-numeric:tabular-nums}
+  .values b {display:block;font-size:18px;color:#b0e8c7}
+  #explain {margin:10px 0 0;font-size:15px;min-height:46px}
+  @media(max-width:660px) { .axis {height:135px} .values b {font-size:15px} }
+</style>
+<main>
+  <header><span>DEGRADED</span><span>TAPE-04 / ШУМОПОДАВЛЕНИЕ</span></header>
+  <h1>Почему стихает бас?</h1>
+  <p>Включите музыку и переключайте «До декодера» и «После декодера». Слушайте нижнюю ноту в момент, когда начинает шуршать тарелка. В обоих вариантах высокие частоты ослаблены одинаковым фильтром.</p>
+  <nav data-initial="before" aria-label="Вариант тракта">
+    <button data-id="matched">Чистый тракт<small>Кодер и декодер</small></button>
+    <button data-id="before">До декодера<small>Отрыв головки 1 мкм</small></button>
+    <button data-id="after">После декодера<small>Та же потеря на выходе</small></button>
+    <button data-id="noisy">С шумом<small>Лента и усилитель</small></button>
+    <button data-id="pair">Компандер<small>Шум между каскадами</small></button>
+    <button data-id="filtered">Динамический фильтр<small>Только при чтении</small></button>
+  </nav>
+  <section>
+    <div class="row">
+      <button id="play">Слушать</button>
+      <input id="seek" aria-label="Позиция записи в секундах" type="range" min="0" max="10" step=".01" value="0">
+      <span id="clock">0,0 / 10 с</span>
+    </div>
+    <p id="explain" aria-live="polite"></p>
+    <div class="key"><span id="name"></span><span id="compare"></span></div>
+    <div class="axis">
+      <svg viewBox="0 -4 100 20" preserveAspectRatio="none" aria-label="Изменение уровня тона 500 Гц за две секунды в децибелах" role="img">
+        <rect x="25" y="-4" width="35" height="20" fill="#274c41"/>
+        <path stroke="#47675d" style="stroke-width:1" d="M0 0H100 M0 6H100 M0 12H100 M25 -4V16 M60 -4V16"/>
+        <path id="other" stroke="#ffb17c" stroke-dasharray="5 5"/>
+        <path id="curve" stroke="#b0e8c7"/>
+      </svg>
+      <span style="left:-18px;top:20%">0</span>
+      <span style="left:-18px;top:50%">−6</span>
+      <span style="left:-18px;top:80%">−12</span>
+      <span style="left:42.5%;top:6%">+ 10 кГц</span>
+      <span style="left:0;top:110%">0</span>
+      <span style="left:25%;top:110%">0,5</span>
+      <span style="left:60%;top:110%">1,2</span>
+      <span style="left:100%;top:110%">2 с</span>
+    </div>
+    <div class="values" id="values"></div>
+  </section>
+  <footer><span>На графике отдельный опыт с тоном 500 Гц и посылкой 10 кГц.</span><a id="download">Скачать WAV</a></footer>
+  <p id="hint">Звук повторяется каждые 10 секунд. Во всех вариантах одинаковая громкость на входе. Условная модель компандера использует один детектор для всей полосы.</p>
+</main>
+<script>
+const tracks = /* DATA */;
+const get = id => document.getElementById(id);
+const buttons = [...document.querySelectorAll("nav button")];
+const label = id => buttons.find(b=>b.dataset.id===id).firstChild.textContent;
+const line = id => "M"+tracks[id].curve.map((v,i)=>[i+.5,-v].join(",")).join(" ");
+const notes = {
+    matched:"При идеальной передаче декодер точно повторяет изменения усиления кодера. Нижняя нота звучит ровно.",
+    before:"Головка теряет часть высоких частот. Детектор видит более слабый сигнал, и декодер убавляет громкость всей записи.",
+    after:"Высокие частоты ослаблены уже на выходе. Детектор получает исходный сигнал, и нижняя нота сохраняет уровень.",
+    noisy:"В тихих местах слышны два источника шума. Один связан с участком ленты, другой возникает в усилителе.",
+    pair:"Кодер усиливает тихие места. При чтении декодер ослабляет их вместе с шипением. На громких звуках шипение возвращается.",
+    filtered:"Тихие высокие частоты уходят вместе с частью шипения. Когда тарелка звучит громко, полоса фильтра расширяется."
+};
+function show(id) {
+    const alt={matched:"before",before:"after",after:"before",noisy:"pair",pair:"noisy",filtered:"noisy"}[id];
+    get("name").textContent="●  "+label(id);
+    get("compare").textContent="┄  "+label(alt);
+    get("explain").textContent=notes[id];
+    get("curve").setAttribute("d",line(id));
+    get("other").setAttribute("d",line(alt));
+    get("values").innerHTML=[19,54,95].map((i,j)=>{
+        const v=tracks[id].curve[i].toFixed(2).replace(".",",").replace("-","−");
+        return "<div><small>"+["До посылки","Во время","После"][j]+"</small><b>"+v+" дБ</b></div>";
+    }).join("");
+}
+/* PLAYER */
+</script>
+</html>

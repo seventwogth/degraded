@@ -186,7 +186,9 @@ int main(void) {
 
 ## Независимая проверка
 
-Обычная сборка запускает [тесты графа](../tests/signal.c), [тесты PAL](../tests/pal.c), [полей](../tests/fields.c), [вывода](../tests/display.c) и рендер таблицы. Для [сравнения с PAL-01](../tests/reference.py) и [эталоном PAL-03](../tests/fields.py) дополнительно нужны Python 3.10 или новее, NumPy и Pillow.
+В сборке есть отдельная утилита `degraded_tape`. Можно [записать кассету и заменить участок после загрузки](../experiments/tape/magnetic.md), [сменить привод](../experiments/tape/README.md), [выбрать головку](../experiments/tape/heads.md) и [сравнить коррекцию и шумоподавление](../experiments/tape/noise.md). Все четыре опыта входят в расширенные проверки.
+
+Обычная сборка запускает [тесты магнитной записи](../tests/magnetic.c), [протяжки](../tests/tape.c), [головок](../tests/head.c), [аудиотракта](../tests/audio.c), [тесты графа](../tests/signal.c), [тесты PAL](../tests/pal.c), [полей](../tests/fields.c), [вывода](../tests/display.c) и рендер таблицы. Для [сравнения с PAL-01](../tests/reference.py) и [эталоном PAL-03](../tests/fields.py) дополнительно нужны Python 3.10 или новее, NumPy и Pillow.
 
 ```sh
 python3 -m venv .venv

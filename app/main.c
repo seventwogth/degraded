@@ -3,6 +3,7 @@
 #include "scope.h"
 #include "display.h"
 #include "source.h"
+#include "samples.h"
 
 #include <errno.h>
 #include <inttypes.h>
