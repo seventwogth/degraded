@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Что теряет фильтр 2H · PAL VHS</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f2ea;color:#1c322f;font:16px/1.45 system-ui,sans-serif}
+main{max-width:990px;margin:auto;padding:18px 24px}
+header,.row,nav,.legend{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{font:600 14px monospace;letter-spacing:.05em;padding-bottom:10px;border-bottom:2px solid}
+header span:first-child:before{content:"";display:inline-block;width:24px;height:12px;margin-right:9px;vertical-align:-1px;
+ background:linear-gradient(90deg,#bd4e2b 30%,transparent 30% 35%,#da8a37 35% 65%,transparent 65% 70%,#137661 70%)}
+h1{font-size:clamp(30px,4.5vw,45px);line-height:1.07;letter-spacing:-.04em;margin:19px 0 10px}
+p{margin:0 0 16px}
+h2{margin:0;font-size:17px}
+nav{justify-content:start;gap:5px}
+button{background:transparent;color:inherit;border:1px solid #93a198;border-radius:5px;cursor:pointer;
+ font:600 14px system-ui;padding:7px 13px;min-height:38px}
+button[aria-pressed=true]{color:white;background:#22483e;border-color:#22483e}
+button:hover{border-color:#182d27}
+button:focus-visible,.plot:focus-within{outline:3px solid #dd7832;outline-offset:3px}
+.panel{background:#142d29;color:#faf9ee;padding:14px 18px;margin:12px 0 18px;border-radius:6px;font-variant-numeric:tabular-nums}
+.frames{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+figure{margin:0}
+figcaption{display:flex;justify-content:space-between;align-items:baseline;gap:4px;margin-bottom:7px;font-weight:600}
+b{color:#b0f4d4;font-size:18px}
+img{width:100%;aspect-ratio:2.5;display:block;image-rendering:pixelated}
+.result{border-top:1px solid #41625c;padding-top:10px;margin-top:14px;gap:18px}
+strong{font-size:24px;line-height:1;color:#b0f4d4;white-space:nowrap}
+#detail{flex:1;font-size:15px}
+.legend{font-size:14px;color:#455c53}
+.dot:before,.line:before{content:"";display:inline-block;margin-right:6px;background:#b34820;width:9px;height:9px;border-radius:50%}
+.line:before{background:#10715b;width:20px;height:3px;border-radius:0;vertical-align:middle}
+.plot{margin:20px 13px 6px 48px;position:relative;height:145px;background:#fcfbf6;
+ background-image:linear-gradient(#d4dcd4 1px,transparent 1px);background-size:100% 25%;border-bottom:1px solid #b2beb5}
+.yaxis{position:absolute;right:calc(100% + 9px);top:-8px;height:calc(100% + 16px);display:flex;flex-direction:column;justify-content:space-between;align-items:end}
+.yaxis,.ticks{font:13px monospace;color:#445650}
+.ticks{display:flex;justify-content:space-between;margin:0 5px 5px 40px}
+.ticks span{width:16px;text-align:center}
+svg{display:block;width:100%;height:100%;overflow:visible}
+path{fill:none;stroke:#10715b;stroke-width:2.4;vector-effect:non-scaling-stroke}
+#points span{position:absolute;background:#b34820;border:1px solid #fff;width:10px;height:10px;transform:translate(-50%,50%);border-radius:50%}
+#points .picked{width:17px;height:17px;border:3px solid white;box-shadow:0 0 0 2px #a9401c}
+#guide{position:absolute;top:0;height:100%;border-left:1px dashed #9d4625}
+input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:crosshair;appearance:none}
+input::-webkit-slider-thumb{appearance:none;width:1px;height:1px}
+input::-moz-range-thumb{width:1px;height:1px;border:0}
+#readout{text-align:center;font-weight:600;font-variant-numeric:tabular-nums;font-size:15px}
+#help{font-size:13px;color:#415d53;text-align:center;margin:5px 0}
+#pulse .line:before,#pulse .dot:before{border-radius:0;width:10px;height:11px;vertical-align:baseline}
+.bars{display:flex;margin-right:0}
+.bars div{display:flex;align-items:end;justify-content:center;flex:1;gap:3px;position:relative}
+.bars i{background:#10715b;width:min(25%,21px)}
+.bars i+i{background:#b34820}
+.bars em{position:absolute;bottom:-22px;font:13px monospace}
+#pulse .plot{margin-bottom:29px}
+footer{font-size:14px;border-top:1px solid #acb9af;padding-top:11px;color:#425650;margin-top:14px}
+@media(max-width:720px){
+ main{padding:14px 12px}header{font-size:12px}p{font-size:15px}
+ .controls{align-items:stretch;flex-direction:column;gap:7px}
+ button{flex:1;padding:6px 5px;font-size:13px}
+ .panel{padding:11px;margin:10px -4px 14px}
+ .frames{gap:8px}figcaption{font-size:14px;align-items:start;flex-direction:column;gap:0}
+ b{font-size:16px}img{aspect-ratio:1.55}
+ .result,.caption{flex-direction:column;align-items:start;gap:6px}
+ .result{margin-top:9px}strong{font-size:21px}#detail,footer{font-size:14px}
+ .plot{height:120px;margin-left:42px}.ticks{margin-left:34px}.yaxis{font-size:12px}
+ .legend{font-size:13px}#readout{font-size:14px}
+}
+@media(max-width:470px){#modes span{display:block}}
+@media(max-width:360px){button{padding:4px 2px;font-size:12px}h1{font-size:28px}}
+</style>
+<main>
+<header><span>DEGRADED</span><span>PAL VHS / SP · 2H</span></header>
+<h1>Что теряет фильтр 2H</h1>
+<p>Фильтр усредняет цвет текущей строки с цветом двумя строками выше. Так он подавляет наводку, но может убрать и часть рисунка. Здесь головка идёт точно по дорожке. Наводки с соседней дорожки нет.</p>
+<div class="row controls">
+<nav id="modes" aria-label="Период рисунка в строках одного поля">
+<button data-k="2"><span>16</span> строк</button><button data-k="4"><span>8</span> строк</button>
+<button data-k="8"><span>4</span> строки</button><button data-k="16"><span>2</span> строки</button>
+<button data-k="pulse"><span>Одна</span> линия</button>
+</nav>
+<nav id="fields" aria-label="Поле PAL"><button>Поле 1</button><button>Поле 2</button></nav>
+</div>
+<section class="panel" aria-label="Декодированные фрагменты">
+<div class="frames">
+<figure><figcaption>Без фильтра <b id="before"></b></figcaption><img id="raw" alt="32 строки до фильтрации"></figure>
+<figure><figcaption>С фильтром 2H <b id="after"></b></figcaption><img id="filtered" alt="Те же 32 строки с фильтром"></figure>
+</div>
+<div class="row result" aria-live="polite"><strong id="gain"></strong><span id="detail"></span></div>
+</section>
+<section id="sweep">
+<div class="row caption"><h2>Сколько цвета осталось</h2>
+<div class="legend"><span class="line">Расчёт</span><span class="dot">Измерение</span></div></div>
+<div class="plot">
+<div class="yaxis"><span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span></div>
+<svg viewBox="0 0 160 100" preserveAspectRatio="none" aria-hidden="true"><path id="curve"/></svg>
+<div id="guide"></div><div id="points"></div>
+<input id="slider" type="range" min="0" max="16" value="8" aria-label="Число цветовых циклов за 32 строки поля">
+</div>
+<div class="ticks"><span>0</span><span>2</span><span>4</span><span>6</span><span>8</span><span>10</span><span>12</span><span>14</span><span>16</span></div>
+<div id="readout"></div>
+<p id="help">Выберите точку на графике или перемещайтесь по нему стрелками.</p>
+</section>
+<section id="pulse" hidden>
+<div class="row caption"><h2>Амплитуда по строкам, мВ</h2>
+<div class="legend"><span class="line">Без фильтра</span><span class="dot">С фильтром 2H</span></div></div>
+<div class="plot bars" id="bars"><span class="yaxis"><span>160</span><span>120</span><span>80</span><span>40</span><span>0</span></span></div>
+<div id="pulseText"></div>
+</section>
+<footer>На снимках виден шум аппарата. Для измерений из сигнала VHS вычли сигнал контрольной кассеты без цветности с той же ЧМ яркости и тем же шумом. В обоих полях яркость постоянна. Во втором поле оттенки сменяют друг друга в обратном порядке. Результаты относятся к модели PAL SP.</footer>
+</main>
+<script>
+const fields=/* DATA */;
+const el=id=>document.getElementById(id);
+const decimal=(x,n=2)=>x.toFixed(n).replace(".",",");
+const mv=x=>(x<.001?"< 0,001":decimal(x))+" мВ";
+const slider=el("slider");
+let field=0, mode=8;
+el("curve").setAttribute("d",Array.from({length:161},(_,i)=>
+  (i?"L":"M")+i+" "+100*(1-Math.abs(Math.cos(Math.PI*i/160)))).join(" "));
+function sweep(data,k){
+  const m=data.response[k];
+  el("before").textContent=mv(m.before);
+  el("after").textContent=mv(m.after);
+  el("gain").textContent=(m.gain<.00001?"< 0,001":decimal(m.gain*100))+" %";
+  el("detail").textContent=k===8?"Через две строки цвета противоположны. Полосы почти полностью исчезают."
+    :k===16?"Цвет меняется на каждой строке, но через две строки повторяется. Полосы сохраняются."
+    :k===0?"Все строки одного цвета. Усреднение сохраняет постоянный цвет."
+    :"Угол между векторами цветности двух строк равен "+decimal(22.5*Math.min(k,16-k),1)+"°. Чем он ближе к 180°, тем слабее цвет после усреднения.";
+  el("points").replaceChildren(...data.response.map((value,i)=>{
+    const dot=document.createElement("span");
+    dot.style.left=100*i/16+"%";
+    dot.style.bottom=100*value.gain+"%";
+    dot.classList.toggle("picked",i===k);
+    return dot;
+  }));
+  el("guide").style.left=100*k/16+"%";
+  el("readout").textContent="Цветовых циклов за 32 строки поля — "+k+" · По расчёту "+decimal(100*m.expected)+" %";
+  slider.value=k;
+  slider.setAttribute("aria-valuetext",el("readout").textContent);
+  return m;
+}
+function pulse(m){
+  const n=m.before.length/2;
+  el("before").textContent=mv(m.before[n]);
+  el("after").textContent=mv(m.after[n]);
+  el("gain").textContent="Две линии";
+  el("detail").textContent="На исходной строке осталось "+decimal(100*m.after[n]/m.before[n])+
+    " % амплитуды. Ещё одна линия видна двумя строками ниже.";
+  el("bars").querySelectorAll("div").forEach(box=>box.remove());
+  for(let i=-3;i<=5;i++){
+    const box=document.createElement("div");
+    for(const values of [m.before,m.after]){
+      const bar=document.createElement("i");
+      bar.style.height=values[n+i]*100/160+"%";
+      box.append(bar);
+    }
+    const tick=document.createElement("em");
+    tick.textContent=(i>0?"+":"")+i;
+    box.append(tick);
+    el("bars").append(box);
+  }
+  el("pulseText").textContent="Ноль обозначает исходную строку. На строке +2 измерено "+mv(m.after[n+2])+".";
+  return m;
+}
+function show(){
+  const single=mode==="pulse",data=fields[field];
+  for(const b of el("modes").children) b.setAttribute("aria-pressed",b.dataset.k===String(mode));
+  Array.from(el("fields").children).forEach((b,i)=>b.setAttribute("aria-pressed",i===field));
+  el("sweep").hidden=single;
+  el("pulse").hidden=!single;
+  const m=single?pulse(data.pulse):sweep(data,mode);
+  for(const key of ["raw","filtered"]) el(key).src="data:image/png;base64,"+m[key];
+}
+for(const b of el("modes").children) b.onclick=()=>{
+  mode=b.dataset.k==="pulse"?"pulse":Number(b.dataset.k);
+  show();
+};
+Array.from(el("fields").children).forEach((b,i)=>b.onclick=()=>{field=i;show()});
+slider.oninput=()=>{mode=Number(slider.value);show()};
+show();
+</script>
+</html>
