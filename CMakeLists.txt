@@ -21,7 +21,7 @@ endif()
 
 add_library(degraded_core STATIC src/signal.c src/pal.c src/pal625.c src/display.c src/crt.c
     src/vhs.c src/vhs_record.c src/vhs_edit.c src/vhs_image.c
-    src/tape.c src/head.c src/magnetic.c src/cassette.c src/audio.c)
+    src/tape.c src/head.c src/magnetic.c src/cassette.c src/audio.c src/scan.c)
 target_include_directories(degraded_core PUBLIC include)
 if(NOT MSVC)
     target_link_libraries(degraded_core PUBLIC m)
@@ -33,6 +33,8 @@ if(DG_BUILD_CLI)
     target_link_libraries(degraded PRIVATE degraded_core PNG::PNG)
     add_executable(degraded_tape app/tape.c app/samples.c)
     target_link_libraries(degraded_tape PRIVATE degraded_core)
+    add_executable(degraded_scan app/scan.c app/samples.c)
+    target_link_libraries(degraded_scan PRIVATE degraded_core)
 endif()
 
 if(DG_VIDEO_STUDY)
@@ -47,7 +49,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(name signal pal fields display tape head magnetic audio vhs_surface)
+    foreach(name signal pal fields display tape head magnetic audio vhs_surface scan)
         add_executable(test_${name} tests/${name}.c)
         target_link_libraries(test_${name} PRIVATE degraded_core)
         add_test(NAME ${name} COMMAND test_${name})
@@ -73,6 +75,9 @@ if(BUILD_TESTING)
             message(FATAL_ERROR "PAL reference tests need NumPy and Pillow in ${Python3_EXECUTABLE}. "
                 "Install experiments/pal/requirements.txt or set -DPython3_EXECUTABLE=/path/to/python.")
         endif()
+        add_test(NAME scan_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/scan/study.py $<TARGET_FILE:degraded_scan>
+            $<TARGET_FILE:degraded_tape> --check)
         add_test(NAME tape_reference COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/experiments/tape/study.py $<TARGET_FILE:degraded_tape> --check)
         add_test(NAME head_reference COMMAND ${Python3_EXECUTABLE}

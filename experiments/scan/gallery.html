@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Снимок на кассете · Degraded</title>
+<style>
+:root{color-scheme:dark;--fg:#f4f2e9;--dim:#b0b9b7;--base:#111617;--line:#394244;--a:#ff945b;--b:#96dcba}
+*{box-sizing:border-box}
+body{margin:0;background:var(--base);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main{max-width:1032px;margin:auto;padding:28px 32px 40px}
+header,figcaption,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header,figcaption,footer,#numbers,.tag{font:600 13px/1.5 ui-monospace,monospace;font-variant-numeric:tabular-nums}
+header{letter-spacing:1px;padding-bottom:15px;border-bottom:1px solid var(--line)}
+b,.tag,figcaption span{color:var(--a)}
+h1{font-size:clamp(29px,4.5vw,48px);margin:21px 0 5px;letter-spacing:-.04em;line-height:1.1}
+p{color:var(--dim);margin:0 0 18px}
+#pass{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+button{font:inherit;cursor:pointer;border-radius:5px;border:1px solid var(--line);background:#1b2325;padding:8px 13px;color:inherit}
+button:hover{border-color:var(--a)}
+button[aria-pressed="true"]{background:var(--a);color:var(--base);border-color:var(--a)}
+#pair{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:18px 0 16px}
+figure{margin:0;min-width:0}
+figcaption{padding:0 0 8px;text-transform:uppercase;color:var(--dim)}
+.frame{position:relative;background:#080b0c}
+img{width:100%;display:block;image-rendering:pixelated}
+#needle{position:absolute;left:0;width:100%;height:2px;background:var(--a);pointer-events:none}
+.controls{display:flex;align-items:center;gap:16px;flex-wrap:wrap;border-block:1px solid var(--line);padding:13px 0}
+input{accent-color:var(--a);width:18px;height:18px;vertical-align:-3px;margin:0 5px 0 0}
+label{cursor:pointer}
+#numbers{color:var(--b);margin-left:auto}
+audio{width:100%;height:38px;margin-top:13px}
+#map{height:11px;background:#303838;position:relative;margin:13px 0 8px}
+#map i{height:100%;background:var(--a);position:absolute}
+#map .erase{background:var(--b)}
+#caption{font-size:14px;margin-bottom:10px}
+a{color:var(--b);text-underline-offset:3px}
+footer{color:var(--dim);border-top:1px solid var(--line);padding-top:12px}
+@media(max-width:650px){
+main{padding:18px 14px}#pair{gap:9px}button{padding:7px 9px}#numbers{margin-left:0}
+.controls{gap:10px;font-size:14px}figcaption{font-size:11px;gap:4px}
+#caption{font-size:13px}header{letter-spacing:0;font-size:12px}
+}
+</style>
+<main>
+<header><span><b>/////</b> DEGRADED &nbsp; / &nbsp; 05</span><span id="mode"></span></header>
+<h1>Снимок на кассете</h1>
+<p>Один кадр передаётся звуком. Смените запись, затем отключите одну из двух поправок приёмника.</p>
+<nav id="pass" aria-label="Вариант записи">
+<button data-key="direct">До записи</button>
+<button data-key="steady">Ровный ход</button>
+<button data-key="fast">+1 %</button>
+<button data-key="wow">+1 % и детонация</button>
+<button data-key="damaged">Повреждения</button>
+<button data-key="rewind">Другая дека</button>
+</nav>
+<div id="pair">
+<figure><figcaption>Оригинал<span id="size"></span></figcaption><div class="frame"><img src="source.png" alt="Переданное изображение"></div></figure>
+<figure><figcaption>Приём<span id="error"></span></figcaption><div class="frame"><img id="result" alt="Декодированное изображение"><div id="needle" hidden></div></div></figure>
+</div>
+<div class="controls">
+<span class="tag">Поправки</span>
+<label><input type="checkbox" id="time" checked>Время строк</label>
+<label><input type="checkbox" id="tone" checked>Частота тона</label>
+<span id="numbers" aria-live="polite"></span>
+</div>
+<audio id="audio" controls preload="metadata"></audio>
+<div id="map" aria-label="Карта ленты"></div>
+<p id="caption"></p>
+<footer><span>48 кГц · моно · PCM 16 бит</span><a id="wav" download>Звук WAV</a><a id="png" download>Кадр PNG</a><a id="csv" download>Строки CSV</a><a href="measurements.json" download>Замеры JSON</a></footer>
+</main>
+<script>
+const data=/* DATA */;
+const el=id=>document.getElementById(id);
+const audio=el('audio'), mark=el('needle'), h=data.size[1];
+const text={
+  direct:'Сигнал кодера. Частота меняется от 1500 Гц на чёрном до 2300 Гц на белом.',
+  steady:'Магнитная запись и воспроизведение со скоростью 47,625 мм/с. Добавлен шум ленты и усилителя.',
+  fast:'Скорость чтения выше на 1 %. Сначала отключите поправку частоты, затем поправку времени.',
+  wow:'К ускорению добавлены колебания на 0,8 и 7,58 Гц. Скорость меняется даже внутри одной строки.',
+  damaged:'Та же неравномерная протяжка. На ленте два выпадения и стёртый участок.',
+  rewind:'Та же повреждённая лента после загрузки. Вторая дека читает её с постоянной скоростью.'
+};
+let pass;
+audio.volume=.12;
+el('mode').textContent=data.mode==='m1'?'SSTV  /  MARTIN M1':'Ч/Б  /  1 мс на точку';
+el('size').textContent=data.size.join(' × ');
+function update(){
+  const t=el('time').checked,f=el('tone').checked;
+  const key=pass+'-'+(t?(f?'both':'time'):(f?'tone':'none'));
+  const r=data.results[key];
+  el('result').src=el('png').href=key+'.png';
+  el('csv').href=key+'.csv';
+  el('error').textContent='MAE '+r.mae.toFixed(2).replace('.',',');
+  el('numbers').textContent='Импульсы '+(h-r.inferred.length)+'/'+h+' · Потери '+r.missing;
+  const damaged=pass==='damaged'||pass==='rewind';
+  const bar=el('map');
+  bar.replaceChildren();
+  bar.hidden=!damaged;
+  let info=text[pass];
+  if(damaged){
+    const length=47.625*(data.mode==='m1'?115.200176:21.33);
+    for(const [name,[pos,width]] of Object.entries(data.marks)){
+      const i=document.createElement('i');
+      i.style.left=100*(pos-(name==='erase'?0:width/2))/length+'%';
+      i.style.width=100*width/length+'%';
+      i.className=name;
+      bar.append(i);
+    }
+    info+=' Оранжевым отмечены выпадения, зелёным — стирание. Время строк '+r.inferred.join(', ')+' восстановлено по соседним импульсам.';
+  }
+  cursor();
+  el('caption').textContent=info+' MAE — средняя абсолютная ошибка из 255. Потери подсчитаны по отдельным компонентам.';
+}
+function choose(name){
+  pass=name;
+  for(const b of document.querySelectorAll('button')) b.setAttribute('aria-pressed',b.dataset.key===name);
+  mark.hidden=true;
+  audio.src=el('wav').href=pass+'.wav';
+  update();
+}
+function cursor(){
+  const time=audio.currentTime;
+  const edges=data.times[pass];
+  const period=data.mode==='m1' ? .446446 : .176;
+  let row=0;
+  while(row<h && (el('time').checked?edges[row]:edges[0]+period*row)<=time) row++;
+  mark.hidden=!row||audio.ended||audio.paused;
+  mark.style.top=((row-.5)/h*100)+'%';
+}
+for(const b of document.querySelectorAll('button')) b.onclick=()=>choose(b.dataset.key);
+for(const c of document.querySelectorAll('input')) c.onchange=update;
+audio.ontimeupdate=audio.onpause=audio.onplay=cursor;
+choose('damaged');
+</script>
+</html>

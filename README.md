@@ -18,6 +18,16 @@ cmake --build build
 (cd build && ctest --output-on-failure)
 ~~~
 
+## Передать картинку через аудиокассету
+
+В [SSTV-01](docs/research/cross/sstv.md) яркость меняет частоту звука. Запишите картинку, повредите ленту и сравните две деки. Нужны Python 3.10+, NumPy и Pillow.
+
+~~~sh
+python3 experiments/scan/study.py ./build/degraded_scan ./build/degraded_tape
+~~~
+
+Откройте `degraded-out/scan-gray/index.html`. Включите «+1 %» и по очереди отключите поправки частоты и времени. В [инструкции](experiments/scan/README.md) есть цветной Martin M1, свой снимок и приём из WAV.
+
 ## Послушать одну ленту на двух деках
 
 В [TAPE-03](experiments/tape/README.md) скорость записи и скорость чтения меняются независимо. Для сравнения нужны Python 3.10+ и NumPy.
