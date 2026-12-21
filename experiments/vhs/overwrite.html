@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>След старой записи · PAL VHS</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f2ea;color:#1c322f;font:16px/1.45 system-ui,sans-serif}
+main{max-width:1020px;margin:auto;padding:19px 26px 24px}
+header,.intro,.pair,.row,nav,.labels{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{font:600 14px monospace;letter-spacing:.05em;padding-bottom:10px;border-bottom:2px solid}
+header span:first-child:before{content:"";display:inline-block;width:24px;height:12px;margin-right:9px;vertical-align:-1px;
+ background:linear-gradient(90deg,#bd4e2b 30%,transparent 30% 35%,#da8a37 35% 65%,transparent 65% 70%,#137661 70%)}
+.intro{margin:20px 0}
+h1{font-size:clamp(30px,4.5vw,45px);line-height:1.05;letter-spacing:-.04em;margin:0 0 9px}
+p{margin:0;max-width:610px}
+figure{margin:0}
+.pair{text-align:center;gap:10px;color:#445650;font-size:13px}
+.pair figure{width:clamp(98px,12vw,124px)}
+.pair span{font-size:23px;margin-top:-22px}
+.frame{aspect-ratio:4/3;position:relative;overflow:hidden;background:#111727;border-radius:3px}
+img{position:absolute;left:0;bottom:0;width:100%;height:200%}
+.pair .frame{margin-bottom:4px}
+h2{margin:0;font-size:17px;font-weight:650}
+nav{gap:5px}
+button{background:transparent;color:inherit;border:1px solid #98a59b;cursor:pointer;border-radius:5px;
+ font:600 15px system-ui;padding:8px 13px;min-height:39px;font-variant-numeric:tabular-nums}
+button:hover{border-color:#182d27}
+button[aria-pressed=true]{color:#fff;background:#22483e;border-color:#22483e}
+button:focus-visible{outline:3px solid #dd7832;outline-offset:2px}
+#peaks button{min-width:60px}
+#peaks button[aria-pressed=true]{background:#ab4423;border-color:#ab4423}
+.material{border-top:1px solid #b6bfb4;padding:14px 0 18px}
+.bar{display:flex;overflow:hidden;height:9px;border-radius:3px;margin:15px 0 7px}
+.old{--ink:#d76535}.blank{--ink:#bcc5bb}.new{--ink:#17836e}
+.bar span{background:var(--ink)}
+.bar .blank{flex:1}
+.labels{font-size:14px;justify-content:space-between;font-variant-numeric:tabular-nums}
+.labels span:before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;background:var(--ink)}
+#explain{font-size:14px;margin-top:8px;color:#445650;max-width:none}
+.panel{background:#142d29;color:#faf9ee;padding:15px 19px 13px;border-radius:7px}
+.panel button{color:#d2e7dd;border-color:#64867a}
+.panel button[aria-pressed=true]{background:#d5f2df;border-color:#d5f2df;color:#103d33}
+.panel button:hover{border-color:#fff}
+.decks{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:14px 0 8px}
+.adjacent img{bottom:-100%}
+figcaption{margin-top:7px;font-size:15px;font-weight:600}
+small{display:block;color:#bdcfc9;font-weight:400;font-size:13px}
+strong{font-size:22px;color:#b0f4d4;font-variant-numeric:tabular-nums}
+#field{color:#d6e6de;max-width:none;font-size:14px;border-top:1px solid #46605a;padding-top:10px;margin-top:12px}
+footer{font-size:14px;padding-top:12px;color:#445650}
+@media(max-width:790px){
+ main{padding:16px}.intro{align-items:flex-start}.intro p{font-size:15px}
+ .pair{gap:5px}.pair figure{width:90px}
+ #peaks button{min-width:49px}
+ .panel{padding:12px}strong{font-size:19px}
+}
+@media(max-width:680px){
+ main{padding:12px}header{font-size:12px}.intro{margin:14px 0;flex-direction:column;gap:10px}
+ h1{font-size:31px}.pair{gap:15px;align-self:center}.pair figure{width:105px}
+ .row{align-items:stretch;flex-direction:column;gap:7px}
+ h2{font-size:16px}nav{gap:4px}button{flex:1;padding:6px 1px;font-size:14px}
+ #peaks button{min-width:0}.material{padding:10px 0 12px}
+ .bar{margin:11px 0 6px}.labels{font-size:12px;gap:4px}.labels b{display:block;padding-left:16px}
+ #explain,#field,footer{font-size:13px}
+ .panel{margin:0 -4px;padding:10px}.decks{gap:8px;margin:10px 0 0}
+ figcaption.row{gap:3px;font-size:14px}small{font-size:12px}strong{font-size:18px}
+}
+</style>
+<main>
+<header><span>DEGRADED</span><span>PAL VHS / 625 · 50</span></header>
+<div class="intro">
+<div><h1>След старой записи</h1>
+<p>Поверх солнца записали две стрелки. Меняйте силу предварительного стирания и сравнивайте одну кассету на двух аппаратах. Сила записи стрелок всегда равна 0,7.</p></div>
+<div class="pair">
+<figure><div class="frame"><img id="sun" alt="Полосатый диск"></div>Было</figure>
+<span aria-hidden="true">→</span>
+<figure><div class="frame"><img id="arrows" alt="Две стрелки"></div>Пишем</figure>
+</div>
+</div>
+<section class="material">
+<div class="row">
+<h2>Сила стирания</h2>
+<nav id="peaks" aria-label="Пиковое поле стирания в относительных единицах"></nav>
+</div>
+<div class="bar" aria-hidden="true"><span class="old"></span><span class="blank"></span><span class="new"></span></div>
+<div class="labels" aria-live="polite">
+<span class="old">Солнце <b id="old"></b></span><span class="blank">Стёрто <b id="blank"></b></span>
+<span class="new">Стрелки <b id="new"></b></span>
+</div>
+<p id="explain"></p>
+</section>
+<section class="panel">
+<div class="row"><h2>Выход аппарата</h2>
+<nav aria-label="Какое поле показать">
+<button id="direct">Перезапись</button><button id="adjacent">Соседнее поле</button>
+</nav></div>
+<div class="decks">
+<figure>
+<div class="frame"><img id="a" alt="Декодированное поле аппарата А"></div>
+<figcaption class="row"><div>Аппарат А<small>SP · 0 мкм</small></div><strong id="ma"></strong></figcaption>
+</figure>
+<figure>
+<div class="frame"><img id="b" alt="Декодированное поле аппарата Б"></div>
+<figcaption class="row"><div>Аппарат Б<small>Worn · +23,52 мкм</small></div><strong id="mb"></strong></figcaption>
+</figure>
+</div>
+<p id="field" aria-live="polite"></p>
+</section>
+<footer><b>Как измерен след солнца.</b> На контрольной кассете вместо солнца был тот же фон. Обе кассеты стёрли и перезаписали одинаково. Цифры под кадрами показывают среднеквадратичную разность выходов CVBS на 268 строках выбранного поля. Это расчёт модели. Проценты сверху показывают доли магнитного материала на второй дорожке.</footer>
+</main>
+<script>
+const data=/* DATA */;
+const el=id=>document.getElementById(id);
+const decimal=(x,n=2)=>x.toFixed(n).replace(".",",");
+const percent=x=>decimal(100*x)+" %";
+const image=(id,png)=>el(id).src="data:image/png;base64,"+png;
+let selected,field="direct";
+function showField(key){
+  field=key;
+  for(const name of ["direct","adjacent"]) el(name).setAttribute("aria-pressed",name===key);
+  document.querySelector(".decks").classList.toggle("adjacent",key==="adjacent");
+  ["ma","mb"].forEach((id,i)=>el(id).textContent=decimal(selected.decks[i][key])+" мВ");
+  el("field").textContent=key==="direct"
+    ?"Второе поле, 20–40 мс. Чем меньше разность с контрольной кассетой, тем слабее влияние старого рисунка."
+    :"Первое поле, 0–20 мс. Оно осталось серым на обеих кассетах. Смещённая головка аппарата Б захватывает часть сигнала со второй дорожки.";
+}
+function choose(index){
+  selected=data.runs[index];
+  const {remaining,peak,decks}=selected;
+  Array.from(el("peaks").children).forEach((button,i)=>button.setAttribute("aria-pressed",i===index));
+  el("old").textContent=percent(remaining);
+  el("blank").textContent=percent(Math.max(0,1-remaining-data.written));
+  el("new").textContent=percent(data.written);
+  document.querySelector(".bar .old").style.width=remaining*100+"%";
+  document.querySelector(".bar .new").style.width=data.written*100+"%";
+  el("explain").textContent=peak<=.7
+    ?"При 0 и 0,7 результат одинаков. Запись стрелок охватывает весь материал, который затронуло слабое стирание."
+    :remaining>0?"Стирание сильнее записи. Часть материала потеряла старый сигнал и осталась без нового."
+    :"Солнце полностью стёрто. Образы обеих кассет совпали побитово.";
+  image("a",decks[0].image);
+  image("b",decks[1].image);
+  showField(field);
+}
+for(const name of ["sun","arrows"]) image(name,data.inputs[name]);
+data.runs.forEach(({peak},i)=>{
+  const button=document.createElement("button");
+  button.textContent=decimal(peak,Number.isInteger(peak)?0:1);
+  button.onclick=()=>choose(i);
+  el("peaks").append(button);
+});
+for(const key of ["direct","adjacent"]) el(key).onclick=()=>showField(key);
+choose(3);
+</script>
+</html>

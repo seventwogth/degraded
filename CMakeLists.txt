@@ -93,6 +93,8 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/experiments/vhs/crosstalk.py $<TARGET_FILE:degraded> --check)
         add_test(NAME vhs_comb COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/experiments/vhs/comb.py $<TARGET_FILE:degraded> --check)
+        add_test(NAME vhs_overwrite COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/vhs/overwrite.py $<TARGET_FILE:degraded> --check)
         add_test(NAME vhs_image COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/vhs_image.py $<TARGET_FILE:degraded>)
         add_test(NAME vhs_playback COMMAND ${Python3_EXECUTABLE}

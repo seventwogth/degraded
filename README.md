@@ -131,6 +131,14 @@ mkdir -p degraded-out
 ./build/degraded --pal03 tape --input degraded-out/master.dgv --tracking-um 23.52 --out degraded-out/read
 ~~~
 
+Для [частичной перезаписи](experiments/vhs/overwrite.md) используйте `--vhs-erase` и `--vhs-write` с загруженным образом. В опыте ниже поверх солнца записываем две стрелки. Нужны Python 3.10+ и NumPy.
+
+~~~sh
+python3 experiments/vhs/overwrite.py ./build/degraded
+~~~
+
+Откройте `degraded-out/overwrite/index.html`. Сравните стирание 0,7 и 1,1 на двух аппаратах. Переключитесь на соседнее поле, чтобы увидеть, куда проникает сигнал со старой записи.
+
 Чтобы увидеть [наводку с соседней дорожки](experiments/vhs/crosstalk.md), запустите `python3 experiments/vhs/crosstalk.py ./build/degraded` с NumPy. Откройте `degraded-out/crosstalk/index.html` и сравните две кассеты. Первое поле у обеих серое. При смещении на +23,52 мкм в одном из них проступают полосы со второй дорожки.
 
 Для подавления цветовой наводки при воспроизведении добавьте `--chroma-2h`. В [опыте с задержкой на две строки](experiments/vhs/comb.md) сравниваем полосы и диагональную границу. Понадобятся NumPy и Pillow.

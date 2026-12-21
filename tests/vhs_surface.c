@@ -110,6 +110,15 @@ int main(void) {
     CHECK(dg_vhs_erase(t,0,COUNT,1));
     CHECK(dg_vhs_replay(t,first,COUNT,&o,NULL,NULL));
     CHECK(!memcmp(again,first,sizeof first));
+    // A saturated copy of the tape onto itself preserves the current
+    // waveform, but now all populations carry it. The same weak erase
+    // must therefore attenuate it again, even after an overlapping copy.
+    CHECK(dg_vhs_overwrite(t,0,t,0,COUNT,3));
+    CHECK(dg_vhs_replay(t,first,COUNT,&o,NULL,NULL));
+    CHECK(!memcmp(again,first,sizeof first));
+    CHECK(dg_vhs_erase(t,0,COUNT,1));
+    CHECK(dg_vhs_replay(t,first,COUNT,&o,NULL,NULL));
+    CHECK(memcmp(again,first,sizeof first));
     o.tracking_um=NAN;
     CHECK(!dg_vhs_replay(t,again,COUNT,&o,NULL,NULL));
     dg_vhs_destroy(t);
