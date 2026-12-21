@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Degraded · Изображение через звук</title>
+<style>
+:root{color-scheme:dark;--ink:#f3efdd;--accent:#ffb15c;--dim:#b6b7b0;--rule:#414547;background:#17191a;color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+*{box-sizing:border-box}
+body{max-width:1220px;margin:auto;padding:clamp(16px,4vw,52px)}
+header,footer,.line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header,footer{font:14px/1.5 monospace;color:var(--dim)}
+header{border-bottom:1px solid var(--rule);padding-bottom:16px}
+b,a,.on{color:var(--accent)}
+h1{font-size:clamp(27px,4vw,44px);margin:.65em 0;line-height:1.12;letter-spacing:-.035em}
+.controls,.screens{display:grid;gap:16px}
+.controls{grid-template-columns:1fr 1.6fr 1fr 1.5fr;padding-bottom:24px}
+label,figcaption{font:14px/1.5 monospace;color:var(--dim)}
+select{display:block;width:100%;background:#272a2b;color:var(--ink);border:1px solid #5c605f;border-radius:5px;font:16px system-ui;padding:10px;margin-top:5px;cursor:pointer}
+select:disabled{opacity:.45;cursor:default}
+.screens{grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:24px}
+figure{margin:0;min-width:0}
+figure>div{background:#0d1011;display:grid;place-items:center;aspect-ratio:4/3}
+img{width:100%;image-rendering:pixelated}
+figcaption{min-height:46px;margin-top:9px}
+#blank{max-width:220px;text-align:center;padding:12px;color:var(--accent)}
+.line{border-block:1px solid var(--rule);padding:16px 0}
+audio{width:min(100%,440px);height:42px}
+#status{font:15px/1.5 monospace}
+p{max-width:880px;color:var(--dim);margin:16px 0}
+footer{margin-top:26px}
+@media(max-width:870px){.controls{grid-template-columns:1fr 1fr}.screens{gap:9px}}
+@media(max-width:660px){.screens{grid-template-columns:repeat(2,minmax(0,1fr))}.screens figure:last-child{grid-column:1/-1}.controls{gap:12px;grid-template-columns:2fr 1fr}.controls label:first-child,.controls label:last-child{grid-column:1/-1}figcaption{font-size:13px;min-height:0}}
+</style>
+<header><b>DEGRADED &nbsp;/&nbsp; FX–01</b><span>160 × 120 &nbsp; · &nbsp; 48 кГц &nbsp; · &nbsp; 176 мс/строка</span></header>
+<h1>Изображение через звук</h1>
+<div class="controls">
+<label>Мишень<select id="scene"><option value="1">Фотография</option><option value="0">Таблица</option></select></label>
+<label>Эффект<select id="effect">
+<option value="direct">Без обработки</option>
+<option value="clip1">Диоды · 1 В</option><option value="clip2">Диоды · 2 В</option>
+<option value="wet200">Только сдвиг · 200 мс</option>
+<option value="echo-600">Эхо · 12,5 мс</option><option value="echo-8448">Эхо · 176 мс</option>
+<option value="echo-9600" selected>Эхо · 200 мс</option>
+<option value="repeats">Шесть повторов · 200 мс</option><option value="noise">Шум</option>
+<option value="static">Сильный шум</option>
+</select></label>
+<label>Эхо / вход<select id="amount"><option>4 %</option><option>5 %</option><option>50 %</option><option selected>100 %</option></select></label>
+<label>Приём ЧМ<select id="rx">
+<option value="clock-">Внешние часы</option><option value="">Обычный</option><option value="median-">Медиана</option>
+</select></label>
+</div>
+<div class="screens">
+<figure><div><img id="source" alt="Исходный растр"></div><figcaption>01 / Оригинал</figcaption></figure>
+<figure><div><img id="dc" alt="Передача яркости напряжением"></div><figcaption>02 / Напряжение · <span id="dcError"></span></figcaption></figure>
+<figure><div><img id="out" alt="Приём частотной модуляции"><span id="blank" hidden>Нет захвата строк. Сигнал сохранён в WAV.</span></div><figcaption>03 / Частота · <span id="fmError"></span></figcaption></figure>
+</div>
+<div class="line"><audio controls preload="metadata"></audio><a id="wav" download>Скачать WAV</a><span id="status" aria-live="polite"></span></div>
+<p id="note"></p>
+<p>MAE показывает среднюю абсолютную ошибку яркости из 255. Развёртка напряжения идёт по часам источника. Переключение приёмника ЧМ сохраняет тот же WAV со всеми помехами. Перед прослушиванием убавьте громкость.</p>
+<footer><a id="table">Измерения</a><a id="hp">Напряжение через ФВЧ 40 Гц</a><a href="wave.csv">Осциллограммы</a><a href="spectra.csv">Спектры</a><a href="tones.csv">Контрольные тоны</a></footer>
+<script>
+const all = /* DATA */;
+const el = id => document.getElementById(id);
+const sound = document.querySelector("audio");
+sound.volume = .1;
+const err = value => value === undefined ? "нет захвата" : "MAE " + value.toFixed(2).replace(".",",");
+function show() {
+  const scene = +el("scene").value, base = scene ? "photo/" : "";
+  const effect = el("effect").value, amount = el("amount"), rx = el("rx").value;
+  amount.disabled = !effect.startsWith("echo-");
+  const key = amount.disabled ? effect : effect + "-" + parseInt(amount.value);
+  const row = all[scene][key], field = rx === "clock-" ? "clock_" : rx;
+  const ok = row[field + "mae"] !== undefined;
+  const file = base + key + ".wav";
+  if (sound.getAttribute("src") !== file) sound.src = file;
+  el("wav").href = file;
+  el("source").src = base + "source.png";
+  el("dc").src = base + "dc-" + key + ".png";
+  el("table").href = base + "measurements.json";
+  el("hp").href = base + "dc-highpass.png";
+  el("blank").hidden = ok;
+  el("out").hidden = !ok;
+  if (ok) el("out").src = base + rx + key + ".png";
+  el("dcError").textContent = err(row.dc_mae);
+  el("fmError").textContent = err(row[field + "mae"]);
+  const locked = prefix => row[prefix+"hits"] === undefined ? "нет захвата" : row[prefix+"hits"] + "/120";
+  el("status").textContent = "Обычный · " + locked("") + "　Медиана · " + locked("median-");
+  let note = rx === "clock-" ? "Внешние часы дают точное время каждой точки, даже если оба приёмника потеряли синхронизацию. " :
+    (rx ? "Приёмник оценивает частоту по медиане 49 отсчётов. " : "Приёмник оценивает частоту в середине синхроимпульса. ");
+  if (ok) note += "Потеряно точек по порогу сигнала — " + row[field + "missing"] + " из 19 200. ";
+  else note += "Чтобы рассмотреть оставшиеся детали, выберите внешние часы. ";
+  if (!amount.disabled) note += "100 % означает равные амплитуды двух путей. В смеси остаются оба сигнала.";
+  if (effect === "repeats") note += "Каждый новый повтор имеет 82 % амплитуды предыдущего.";
+  if (effect === "static") note += "Шум имеет половину пиковой амплитуды тона по среднеквадратичному уровню. Для записи смеси в WAV оставлен запас по уровню.";
+  if (effect.startsWith("clip")) note += "Смоделирован отдельный каскад с диодами 1N4148.";
+  el("note").textContent = note;
+}
+document.querySelectorAll("select").forEach(control => control.onchange = show);
+show();
+</script>
+</html>

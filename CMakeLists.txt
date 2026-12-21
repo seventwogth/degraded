@@ -78,6 +78,18 @@ if(BUILD_TESTING)
         add_test(NAME scan_reference COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/experiments/scan/study.py $<TARGET_FILE:degraded_scan>
             $<TARGET_FILE:degraded_tape> --check)
+        add_executable(diode_study experiments/scan/diode.c app/samples.c)
+        target_include_directories(diode_study PRIVATE app)
+        target_link_libraries(diode_study PRIVATE degraded_core)
+        add_executable(scan_median app/scan.c app/samples.c src/scan.c)
+        target_compile_definitions(scan_median PRIVATE DG_STUDY_MEDIAN)
+        target_include_directories(scan_median PRIVATE include)
+        if(NOT MSVC)
+            target_link_libraries(scan_median PRIVATE m)
+        endif()
+        add_test(NAME pedal_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/scan/pedals.py $<TARGET_FILE:degraded_scan>
+            $<TARGET_FILE:diode_study> $<TARGET_FILE:scan_median> --check)
         add_test(NAME tape_reference COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/experiments/tape/study.py $<TARGET_FILE:degraded_tape> --check)
         add_test(NAME head_reference COMMAND ${Python3_EXECUTABLE}

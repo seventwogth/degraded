@@ -188,6 +188,19 @@ static bool synchronize(const track *t,const raster *p,dg_scan_line *lines) {
         if (fabs(size-target)>.18*target) continue;
         double end=k*HOP-HOP*.5;
         double local=at(t,end-.5*sync)/1200;
+#ifdef DG_STUDY_MEDIAN
+        // Only the separate scan_median executable in the pedal experiment.
+        if (p==&gray) {
+            double f[49];
+            for (int i=0;i<49;i++) {
+                double v=at(t,end-.5*sync+(i-24)*HOP);
+                int j=i;
+                while (j>0 && f[j-1]>v) { f[j]=f[j-1]; j--; }
+                f[j]=v;
+            }
+            local=f[24]/1200;
+        }
+#endif
         if (fabs(local-1)>.06) continue;
         // Refine the crossing of 1200 -> 1500 Hz in the black porch.
         double mid=1350*local;

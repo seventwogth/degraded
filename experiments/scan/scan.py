@@ -48,7 +48,7 @@ def transmit(binary, mode, image, path):
         write_wav(path, np.fromfile(audio, "<f4"))
 
 
-def receive(binary, mode, path, output, correction="both", window=81):
+def receive(binary, mode, path, output, correction="both", window=81, *, allow_unlock=False):
     trace = output.with_suffix(".csv")
     if output.exists() or trace.exists():
         raise FileExistsError(f"Choose new output paths for {output} and {trace}")
@@ -56,7 +56,12 @@ def receive(binary, mode, path, output, correction="both", window=81):
         audio, rgb = Path(folder) / "in.f32", Path(folder) / "out.rgb"
         read_wav(path).tofile(audio)
         result = subprocess.run([binary, mode, "decode", audio, rgb, correction, str(window)],
-                                check=True, stdout=subprocess.PIPE, text=True)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE if allow_unlock else None,
+                                text=True)
+        if allow_unlock and result.returncode == 1 and result.stderr.strip() == (
+                f"Cannot lock to header and lines in {audio}"):
+            return None, None
+        result.check_returncode()
         image = Image.frombytes("RGB", SIZE[mode], rgb.read_bytes())
     with output.open("xb") as file:
         image.save(file, format="PNG")

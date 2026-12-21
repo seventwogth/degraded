@@ -28,6 +28,8 @@ python3 experiments/scan/study.py ./build/degraded_scan ./build/degraded_tape
 
 Откройте `degraded-out/scan-gray/index.html`. Включите «+1 %» и по очереди отключите поправки частоты и времени. В [инструкции](experiments/scan/README.md) есть цветной Martin M1, свой снимок и приём из WAV.
 
+В [галерее FX-01](experiments/scan/pedals.md) можно передать снимок напряжением и частотой, подмешать эхо или сильный шум и рассмотреть помехи даже при потере синхронизации. [Сопоставление с измерениями на диодах и BOSS DS-1](docs/research/cross/pedals.md).
+
 ## Послушать одну ленту на двух деках
 
 В [TAPE-03](experiments/tape/README.md) скорость записи и скорость чтения меняются независимо. Для сравнения нужны Python 3.10+ и NumPy.
