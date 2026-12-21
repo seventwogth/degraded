@@ -20,6 +20,10 @@ void dg_crt_destroy(dg_crt *crt);
 // An empty field still advances the phosphor. Outputs 768x576 RGB24.
 bool dg_crt_field(dg_crt *crt,const dg_pal_line *lines,size_t count,
                   uint8_t rgb[DG_CRT_BYTES]);
+// Same exposure and advance, also returning the integrated linear RGB dose
+// after the beam footprint, before display clipping and gamma. Buffers do not overlap.
+bool dg_crt_field_light(dg_crt *crt,const dg_pal_line *lines,size_t count,
+                        uint8_t rgb[DG_CRT_BYTES],float light[DG_CRT_BYTES]);
 // Single exposure at an arbitrary end sample from the complete line history.
 bool dg_crt_snapshot(const dg_pal_line *lines,size_t count,uint64_t end,
                      double exposure,double decay,uint8_t rgb[DG_CRT_BYTES]);

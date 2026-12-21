@@ -67,13 +67,14 @@ static void excite(double *dst,const dg_pal_line *line,const double gamma[256],
 }
 
 // Beam footprint with zero extension at the bezel.
-static void capture(const double *energy,uint8_t *rgb) {
+static void capture(const double *energy,uint8_t *rgb,float *light) {
     const double spot[]={.15,.70,.15};
     for (int y=0;y<H;++y) for (int x=0;x<W;++x) for (int c=0;c<3;++c) {
         double v=0;
         for (int j=-1;j<=1;++j) for (int i=-1;i<=1;++i)
             if (x+i>=0 && x+i<W && y+j>=0 && y+j<H)
                 v+=spot[i+1]*spot[j+1]*energy[3*((y+j)*W+x+i)+c];
+        if (light) light[3*(y*W+x)+c]=(float)v;
         rgb[3*(y*W+x)+c]=(uint8_t)round(255*pow(fmin(1,v),1/2.2));
     }
 }
@@ -87,7 +88,7 @@ bool dg_crt_snapshot(const dg_pal_line *lines,size_t count,uint64_t end,
     double gamma[256];
     init_gamma(gamma);
     for (size_t i=0;i<count;++i) excite(energy,lines+i,gamma,0,end,end,exposure,decay);
-    capture(energy,rgb);
+    capture(energy,rgb,NULL);
     free(energy);
     return true;
 }
@@ -103,6 +104,11 @@ static void schedule(dg_crt *crt,const dg_pal_line *line,uint64_t end) {
 
 bool dg_crt_field(dg_crt *crt,const dg_pal_line *lines,size_t count,
                   uint8_t rgb[DG_CRT_BYTES]) {
+    return dg_crt_field_light(crt,lines,count,rgb,NULL);
+}
+
+bool dg_crt_field_light(dg_crt *crt,const dg_pal_line *lines,size_t count,
+                        uint8_t rgb[DG_CRT_BYTES],float light[DG_CRT_BYTES]) {
     if (!crt || (!lines && count) || !rgb || crt->start>UINT64_MAX-3*DG_PAL_FIELD)
         return false;
     uint64_t end=crt->start+DG_PAL_FIELD;
@@ -120,7 +126,7 @@ bool dg_crt_field(dg_crt *crt,const dg_pal_line *lines,size_t count,
         }
     }
     double *current=crt->dose[crt->slot];
-    capture(current,rgb);
+    capture(current,rgb,light);
     const double *tail=crt->dose[(crt->slot+2)%3];
     for (int i=0;i<DG_CRT_BYTES;++i) current[i]=tail[i]*crt->retention;
     crt->slot=(crt->slot+1)%3;

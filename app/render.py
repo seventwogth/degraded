@@ -13,6 +13,9 @@ import tempfile
 
 import numpy as np
 
+import reel
+import sound
+
 
 ROOT = Path(__file__).resolve().parents[1]
 FFMPEG = ['ffmpeg', '-nostdin', '-v', 'error', '-y']
@@ -267,28 +270,86 @@ def prepare(args, tmp):
     return flags
 
 
-def export(folder, output, screen):
+CRT_BYTES = 768*576*3
+VIEWS = ['crt', 'gray', 'bayer', 'floyd', 'ascii']
+
+
+def export(folder, output, screen, audio=None, insert=None, credit=None):
     crt = screen == 'crt'
+    video = ['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', '768x576', '-framerate', '50']
     if output.suffix.lower() == '.png':
         if crt:
+            if not (folder/'crt.png').exists():
+                with (folder/'crt.rgb').open('rb') as f:
+                    f.seek(-CRT_BYTES, 2)
+                    subprocess.run([*FFMPEG, *video, '-i', '-', '-frames:v', '1', folder/'crt.png'],
+                                   input=f.read(), check=True)
             shutil.copyfile(folder/'crt.png', output)
         else:
             subprocess.run([*FFMPEG, '-i', folder/'decoded.png', '-vf', 'scale=768:576:flags=area,setsar=1',
                             '-frames:v', '1', output], check=True)
         return
+    filters = []
     if crt:
-        source = ['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', '768x576',
-                  '-framerate', '50', '-i', folder/'crt.rgb']
+        source = [*video, '-i', folder/'crt.rgb']
     else:
         with (folder/'lines.csv').open() as f:
             n = sum(1 for _ in f)-1
         frames, extra = divmod(n, 576)
         if extra or not frames:
             raise ValueError('direct preview requires complete PAL frames')
-        source = ['-framerate', f'25/{frames}', '-i', folder/'fields.png', '-vf',
-                  f'untile=1x{2*frames},weave=first_field=top,scale=768:576:flags=area,setsar=1']
-    subprocess.run([*FFMPEG, *source, '-an', '-c:v', 'libx264', '-preset', 'fast',
-                    '-crf', '14', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', output], check=True)
+        source = ['-framerate', f'25/{frames}', '-i', folder/'fields.png']
+        filters = ['-vf', f'untile=1x{2*frames},weave=first_field=top,scale=768:576:flags=area,setsar=1']
+    if insert:
+        captured, first, last = insert
+        source += ['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', '160x120',
+                   '-framerate', '50', '-i', captured]
+        filters = ['-filter_complex', '[1:v]scale=768:576:flags=neighbor[p];'
+                   f"[0:v][p]overlay=enable='gte(t,{first/50})*lt(t,{last/50})'"]
+    if audio:
+        source += [*sound.PCM, '-i', audio]
+        # The opposite-channel echoes and tape noise can produce large peaks
+        # with joint stereo. Keep separate channels through the AAC encoder.
+        filters += ['-c:a', 'aac', '-b:a', '384k', '-aac_coder', 'fast',
+                    '-aac_ms', '0', '-aac_is', '0', '-aac_pns', '0']
+    else:
+        filters += ['-an']
+    if credit:
+        filters += ['-metadata', 'comment='+credit]
+    subprocess.run([*FFMPEG, *source, *filters, '-c:v', 'libx264', '-preset', 'fast',
+                    '-crf', '16', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', output], check=True)
+
+
+def present(a, tmp, folder, monitor=False):
+    insert = None
+    if a.keep and (a.showcase or monitor):
+        options = {k: getattr(a, k) for k in ('delay_fields', 'decay_ms', 'exposure_ms', 'sound',
+                                             'audio_echo', 'seed', 'showcase')}
+        (folder/'monitor.json').write_text(json.dumps(options, indent=2)+'\n')
+    if a.showcase:
+        frames = round(a.seconds*25)
+        paths = reel.capture(a.exe.resolve(), a.input, a.start, frames, a.seed, a.jobs, folder/'recordings')
+        controls = reel.program(frames)
+    elif monitor:
+        paths = [folder/'take.raster']
+        controls = [(a.input_light, a.feedback, a.zoom, a.rotation, a.feedback_black, VIEWS.index(a.view))]
+    if a.showcase or monitor:
+        reel.monitor(a.exe.resolve(), paths, folder/'crt.rgb', folder/'light.csv', controls,
+                     a.exposure_ms, a.decay_ms, a.delay_fields)
+    if a.showcase:
+        insert = reel.scan_insert(a.exe.resolve(), folder/'crt.rgb', frames, folder)
+    audio = None
+    if a.output.suffix.lower() == '.mp4' and a.media and a.sound != 'mute':
+        if a.screen == 'crt':
+            fields = (folder/'crt.rgb').stat().st_size//CRT_BYTES
+        else:
+            with (folder/'lines.csv').open() as f:
+                fields = (sum(1 for _ in f)-1)//288
+        audio = sound.mix(a.exe.resolve(), a.input, a.start, fields, a.seed,
+                          a.sound, a.showcase, a.audio_echo, tmp)
+    encoded = tmp/('result'+a.output.suffix.lower())
+    export(folder, encoded, a.screen, audio, insert, a.credit)
+    encoded.replace(a.output)
 
 
 def main():
@@ -311,7 +372,7 @@ def main():
     p.add_argument('--lag', type=float, help='charge retained between fields (0..0.95)')
     for key in ('gain', 'f-number', 'shutter-ms', 'focus-m', 'ccd-smear', 'decay-ms', 'exposure-ms'):
         p.add_argument('--'+key, type=float)
-    p.add_argument('--vhs', choices=['off','sp','worn','tracking'], default='sp')
+    p.add_argument('--vhs', choices=['off','sp','worn','tracking'])
     p.add_argument('--vhs-save', type=Path, help='also save the magnetic tracks to a new .dgv file')
     p.add_argument('--vhs-erase', dest='edits', action=TapeEdit, nargs=3,
                    metavar=('START_MS', 'LENGTH_MS', 'PEAK'), help='erase a .dgv region, peak 3 for full erase')
@@ -330,7 +391,55 @@ def main():
     p.add_argument('--compensate', action='store_true')
     p.add_argument('--chroma-2h', action='store_true', help='use the VHS playback colour comb filter')
     p.add_argument('--screen', choices=['crt','direct'], default='crt')
+    p.add_argument('--showcase', action='store_true', help='sequence of camera, VHS, feedback and sound cues')
+    p.add_argument('--jobs', type=int, help='simultaneous two-second recordings in --showcase (default 2)')
+    p.add_argument('--feedback', type=float, help='return sensor gain, 0..5')
+    p.add_argument('--input-light', type=float, help='source contribution, 0..2')
+    p.add_argument('--feedback-black', type=float, help='return black level in linear light, 0..1')
+    p.add_argument('--zoom', type=float, help='magnification per return, .25..4')
+    p.add_argument('--rotation', type=float, help='clockwise degrees per return')
+    p.add_argument('--delay-fields', type=int, choices=range(1,26), metavar='N', help='1..25 PAL fields')
+    p.add_argument('--view', choices=VIEWS, help='presentation after the feedback loop')
+    p.add_argument('--sound', choices=['source','cassette','mute'], help='default source, cassette for showcase')
+    p.add_argument('--audio-echo', type=float, help='six alternating stereo returns at 200 ms, 0..1')
+    p.add_argument('--credit', help='MP4 source credit and license')
     a = p.parse_args()
+    a.media = a.input.is_file() and a.input.suffix.lower() not in STILLS | {'.f32','.rgb','.dgv'}
+    manual = any(k is not None for k in (a.feedback, a.zoom, a.rotation, a.input_light, a.feedback_black, a.view))
+    monitor = manual or a.delay_fields is not None
+    if a.showcase:
+        if not a.media or not a.seconds or a.output.suffix.lower() != '.mp4':
+            p.error('--showcase requires a video, --seconds and MP4 output')
+        if manual or a.degrade or a.randomize or a.linear_rgb or a.chroma_2h or a.compensate or any(
+                getattr(a,k) is not None for k in (*DEGRADED, 'camera_seed', 'tape_seed', 'device_seed',
+                'input_size','input_fps','camera','focus_m','f_number','shutter_ms','gain','ccd_smear',
+                'vhs','edits','vhs_save','vhs_scar','instability','event_rate','dropouts','tracking_um')):
+            p.error('--showcase controls camera, tape, mixer and views')
+        if a.jobs is None:
+            a.jobs = 2
+        if a.jobs < 1:
+            p.error('--jobs must be positive')
+    elif a.jobs is not None:
+        p.error('--jobs requires --showcase')
+    if a.audio_echo is not None and (not 0 <= a.audio_echo <= 1 or a.sound == 'mute'):
+        p.error('--audio-echo needs sound and a level in 0..1')
+    if (a.sound in ('cassette','source') or a.audio_echo is not None) and (
+            a.output.suffix.lower() != '.mp4' or not a.media):
+        p.error('sound requires video input and MP4 output')
+    a.sound = a.sound or ('cassette' if a.showcase else 'source')
+    a.vhs = a.vhs or 'sp'
+    if monitor or a.showcase:
+        if a.screen != 'crt':
+            p.error('feedback and display modes require --screen crt')
+        a.delay_fields = a.delay_fields or 2
+        a.view = a.view or 'crt'
+        for name, lo, hi, default in [('feedback',0,5,0), ('zoom',.25,4,1), ('rotation',-360,360,0),
+                                      ('input_light',0,2,1), ('feedback_black',0,1,0),
+                                      ('exposure_ms',.001,40,40), ('decay_ms',.001,1000,4 if a.showcase else 1)]:
+            if getattr(a,name) is None:
+                setattr(a,name,default)
+            elif not lo <= getattr(a,name) <= hi:
+                p.error(f"--{name.replace('_','-')} must be between {lo} and {hi}")
     from_tape = a.input.suffix.lower() == '.dgv'
     if a.vhs_save and (a.vhs_save.suffix.lower() != '.dgv' or a.vhs_save.exists()):
         p.error('--vhs-save needs a new .dgv file')
@@ -394,6 +503,11 @@ def main():
     with tempfile.TemporaryDirectory(dir=a.output.parent) as work:
         tmp = Path(work)
         folder = a.keep or tmp/'signals'
+        if a.showcase:
+            folder.mkdir(parents=True)
+            present(a, tmp, folder)
+            print(a.output)
+            return
         flags = ['tape', '--input', a.input] if from_tape else prepare(a, tmp)
         for edit in a.edits or ():
             flags.extend(edit)
@@ -419,7 +533,9 @@ def main():
                 flags.append('--compensate')
             if a.chroma_2h:
                 flags.append('--chroma-2h')
-        if a.screen == 'crt':
+        if monitor:
+            flags += ['--raster-out', folder/'take.raster']
+        elif a.screen == 'crt':
             flags.append('--crt-video' if a.output.suffix.lower()=='.mp4' else '--display')
             if a.decay_ms is not None:
                 flags += ['--decay-ms', str(a.decay_ms)]
@@ -446,9 +562,7 @@ def main():
             (folder/'take.json').write_text(json.dumps(settings, indent=2)+'\n')
         subprocess.run([a.exe.resolve(), '--out', folder, '--seed', str(a.seed),
                         '--pal03', *flags], check=True, stdout=subprocess.DEVNULL)
-        encoded = tmp/('result'+a.output.suffix.lower())
-        export(folder, encoded, a.screen)
-        encoded.replace(a.output)
+        present(a, tmp, folder, monitor)
     print(a.output)
 
 

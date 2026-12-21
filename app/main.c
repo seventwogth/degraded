@@ -4,6 +4,7 @@
 #include "display.h"
 #include "source.h"
 #include "samples.h"
+#include "raster.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -20,7 +21,7 @@ typedef struct {
 } vhs_edit;
 
 typedef struct {
-    const char *out, *input, *image, *vhs_save;
+    const char *out, *input, *image, *vhs_save, *raster;
     unsigned block, drop_first, drop_count, width, height, frames;
     uint32_t seed;
     double echo,noise,channel_c_pf,sync_r,sync_c_pf;
@@ -48,6 +49,7 @@ static void usage(FILE *f) {
           "         [--vhs-write CLIP.dgv FROM_MS START_MS LENGTH_MS PEAK]\n"
           "         [--instability 0..2] [--event-rate 0..12] [--flywheel]\n"
           "         [--camcorder] [--ccd-smear GAIN] (image or camcorder, 0..1)\n"
+          "         [--raster-out FILE] (internal PAL field stream instead of diagnostic files)\n"
           "         [--frames N] (limit video to N complete PAL frames)\n"
           "         [--input-size WIDTH HEIGHT] (video)\n"
           "         [--lens [--focus-m M] [--f-number N] [--shutter-ms MS] [--gain G]]\n"
@@ -127,6 +129,7 @@ static bool parse(options *o,int argc,char **argv) {
         if (++i==argc || !*argv[i]) return false;
         const char *arg=argv[i];
         if (!strcmp(key,"--out")) o->out=arg;
+        else if (!strcmp(key,"--raster-out")) o->raster=arg;
         else if (!strcmp(key,"--input")) o->input=arg;
         else if (!strcmp(key,"--image")) o->image=arg;
         else if (!strcmp(key,"--frames")) {
@@ -236,6 +239,7 @@ static bool parse(options *o,int argc,char **argv) {
         } else return false;
     }
     camera_settings *cam=&o->camera;
+    if (o->raster && (!o->scene || o->preview)) return false;
     if (cam->projected && (!cam->linear || cam->focus_m)) return false;
     if ((cam->linear || cam->fps || o->frames) && o->scene!=SCENE_VIDEO) return false;
     if (!cam->lens && (cam->linear || cam->fps || cam->gain || cam->focus_m ||
@@ -548,12 +552,14 @@ int main(int argc,char **argv) {
     if (!render(&opts,res.playback ? res.playback : source,length,&res))
         fputs("Render failed.\n",stderr);
     else if (!res.count) fputs(opts.scene ? "No identified PAL fields.\n" : "No complete PAL-01 lines found.\n",stderr);
-    else if (!save(&opts,source,length,&res)) fputs("Cannot save output.\n",stderr);
+    else if (!(opts.raster ? (length%DG_PAL_FIELD==0 &&
+               raster_write(opts.raster,res.lines,res.count,length/DG_PAL_FIELD))
+               : save(&opts,source,length,&res))) fputs("Cannot save output.\n",stderr);
     else if (opts.vhs_save && !dg_vhs_save(tape,opts.vhs_save))
         fprintf(stderr,"Cannot create VHS image: %s\n",opts.vhs_save);
     else {
-        printf("%zu samples, %zu lines, %zu with color. Output: %s/decoded.png\n",
-               length,res.count,res.colors,opts.out);
+        printf("%zu samples, %zu lines, %zu with color. Output: %s%s\n",
+               length,res.count,res.colors,opts.raster ? opts.raster : opts.out,opts.raster ? "" : "/decoded.png");
         status=0;
     }
 done:
