@@ -123,6 +123,16 @@ python3 experiments/vhs/gallery.py ./build/degraded --video input.mp4 --lens-tes
 
 ## Одна VHS-кассета на двух аппаратах
 
+Сохраните наклонные дорожки в `.dgv` и прочитайте их при другом трекинге. При втором запуске исходный сигнал уже не нужен. Используйте новый путь для кассеты.
+
+~~~sh
+mkdir -p degraded-out
+./build/degraded --pal03 50i --vhs-save degraded-out/master.dgv --out degraded-out/write
+./build/degraded --pal03 tape --input degraded-out/master.dgv --tracking-um 23.52 --out degraded-out/read
+~~~
+
+Чтобы увидеть [наводку с соседней дорожки](experiments/vhs/crosstalk.md), запустите `python3 experiments/vhs/crosstalk.py ./build/degraded` с NumPy. Откройте `degraded-out/crosstalk/index.html` и сравните две кассеты. Первое поле у обеих серое. При смещении на +23,52 мкм в одном из них проступают полосы со второй дорожки.
+
 В [опыте с наклонными дорожками](experiments/vhs/README.md#геометрия-дорожек-pal-sp) головки двух аппаратов проходят через один и тот же участок ленты. Положение пятна зафиксировано в миллиметрах. На втором аппарате головка смещена на 23,52 мкм.
 
 ~~~sh

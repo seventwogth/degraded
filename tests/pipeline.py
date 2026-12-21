@@ -32,7 +32,7 @@ def check(root):
     rgb.tofile(raw)
     raw.with_suffix('.json').write_text(json.dumps(dict(width=32, height=24, fps=50, fields=4)))
     render(raw, root/'camera.mp4', '--keep', root/'recording', '--decay-ms', '32',
-           '--vhs-scar', '48.02', '5.05', '.06', '--tracking-um', '-2')
+           '--vhs-scar', '48.02', '5.05', '.06', '--tracking-um', '-2', '--vhs-save', root/'movie.dgv')
     verify(root/'camera.mp4', 4, 50)
     recorded = root/'recording'
     settings = json.loads((recorded/'take.json').read_text())
@@ -40,6 +40,12 @@ def check(root):
     assert settings['vhs_scar'] == [48.02, 5.05, .06] and settings['tracking_um'] == -2
     traces = np.genfromtxt(recorded/'vhs.csv', delimiter=',', names=True)
     assert (traces['cross_um'] == -2).all() and traces['scar_length'].max() > 0
+    render(root/'movie.dgv', root/'from-tape.png', '--keep', root/'replay',
+           '--tracking-um', '-2', '--decay-ms', '32')
+    for name in ('playback.f32', 'crt.png', 'vhs.csv'):
+        assert (recorded/name).read_bytes() == (root/'replay'/name).read_bytes()
+    assert not (root/'replay'/'cvbs.f32').exists()
+    assert 'tape_seed' not in json.loads((root/'replay'/'take.json').read_text())
     assert (recorded/'playback.f32').stat().st_size == 4*480000*4
     frames = np.fromfile(recorded/'crt.rgb', np.uint8).reshape(4,576,768,3)
     np.testing.assert_array_equal(frames[-1], np.asarray(Image.open(recorded/'crt.png')))

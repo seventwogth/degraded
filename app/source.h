@@ -4,7 +4,8 @@
 #include "lens.h"
 #include "sampling.h"
 
-typedef enum { SCENE_LINES, SCENE_50I, SCENE_25P, SCENE_BLACK, SCENE_IMAGE, SCENE_REPLAY, SCENE_VIDEO } scene625;
+typedef enum { SCENE_LINES, SCENE_50I, SCENE_25P, SCENE_BLACK, SCENE_IMAGE, SCENE_REPLAY,
+               SCENE_VIDEO, SCENE_TAPE } scene625;
 double *video625(const char *path,unsigned width,unsigned height,const camera_settings *settings,
                  unsigned max_frames,size_t *length);
 double *camera_photo(const uint8_t *pixels,unsigned width,unsigned height,const camera_settings *settings);

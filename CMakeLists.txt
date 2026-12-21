@@ -19,7 +19,8 @@ elseif(DG_SANITIZE)
     message(FATAL_ERROR "DG_SANITIZE requires GCC or Clang")
 endif()
 
-add_library(degraded_core STATIC src/signal.c src/pal.c src/pal625.c src/display.c src/crt.c src/vhs.c
+add_library(degraded_core STATIC src/signal.c src/pal.c src/pal625.c src/display.c src/crt.c
+    src/vhs.c src/vhs_record.c src/vhs_image.c
     src/tape.c src/head.c src/magnetic.c src/cassette.c src/audio.c)
 target_include_directories(degraded_core PUBLIC include)
 if(NOT MSVC)
@@ -46,7 +47,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(name signal pal fields display tape head magnetic audio)
+    foreach(name signal pal fields display tape head magnetic audio vhs_surface)
         add_executable(test_${name} tests/${name}.c)
         target_link_libraries(test_${name} PRIVATE degraded_core)
         add_test(NAME ${name} COMMAND test_${name})
@@ -88,6 +89,10 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fields.py $<TARGET_FILE:degraded>)
         add_test(NAME vhs_geometry COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/experiments/vhs/geometry.py $<TARGET_FILE:degraded> --check)
+        add_test(NAME vhs_crosstalk COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/vhs/crosstalk.py $<TARGET_FILE:degraded> --check)
+        add_test(NAME vhs_image COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/vhs_image.py $<TARGET_FILE:degraded>)
         add_test(NAME vhs_playback COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/vhs.py $<TARGET_FILE:degraded>)
         add_test(NAME video_input COMMAND ${Python3_EXECUTABLE}

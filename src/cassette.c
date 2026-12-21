@@ -1,40 +1,14 @@
 #include "tape_internal.h"
 
-#include <float.h>
+#include "binary.h"
+
 #include <math.h>
 #include <stdio.h>
-#include <string.h>
-
-_Static_assert(sizeof(double)==8 && FLT_RADIX==2 && DBL_MANT_DIG==53 && DBL_MAX_EXP==1024,
-               "Tape images need IEEE binary64");
 
 // v1. All integers and binary64 words are little endian. The format includes
 // the model version: changing the relay distribution requires a new version.
 static const uint8_t magic[8]={'D','G','T','A','P','E',1,0};
 enum { HEADER=56, MARK=24, CELL=8*(1+DG_MAGNETIC_GROUPS) };
-
-static void put(uint8_t *p,uint64_t x,int n) {
-    for (int i=0;i<n;++i) { p[i]=(uint8_t)x; x>>=8; }
-}
-
-static uint64_t get(const uint8_t *p,int n) {
-    uint64_t x=0;
-    while (n) x=(x<<8)|p[--n];
-    return x;
-}
-
-static void encode(uint8_t *p,double value) {
-    uint64_t bits;
-    memcpy(&bits,&value,8);
-    put(p,bits,8);
-}
-
-static double decode(const uint8_t *p) {
-    uint64_t bits=get(p,8);
-    double x;
-    memcpy(&x,&bits,8);
-    return x;
-}
 
 static bool store(FILE *f,const dg_tape *t) {
     uint8_t h[HEADER]={0},row[CELL];

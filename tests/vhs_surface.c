@@ -1,0 +1,77 @@
+#include "degraded/pal.h"
+#include "degraded/vhs.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(c) do { if (!(c)) { \
+    fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#c); exit(1); \
+} } while (0)
+
+enum { COUNT=DG_PAL_FIELD*2 };
+static double input[COUNT],first[COUNT],again[COUNT];
+
+typedef struct { int delta; unsigned lines; } result;
+
+static bool measure(void *context,const dg_vhs_trace *line) {
+    result *r=context;
+    CHECK(line->track==r->lines/288);
+    ++r->lines;
+    int other=(int)line->track+r->delta;
+    if (r->delta && other>=0 && other<2) {
+        CHECK(line->side_delta==r->delta && line->side_overlap>0 && line->side_rf>0);
+        CHECK(line->main_rf==0 && line->mixed_rf==line->side_rf);
+    } else {
+        CHECK(!line->side_delta && !line->side_overlap && !line->side_rf && !line->side_chroma);
+        CHECK(line->main_rf==line->mixed_rf);
+    }
+    return true;
+}
+
+static bool interrupt(void *context,const dg_vhs_trace *line) {
+    (void)context;
+    (void)line;
+    return false;
+}
+
+int main(void) {
+    dg_pal_encoder *e=dg_pal_encoder_create();
+    CHECK(e);
+    double rgb[DG_PAL_RGB];
+    for (int j=0;j<DG_PAL_RGB;++j) rgb[j]=j%3 ? .15 : .85;
+    for (int i=0;i<625;++i) dg_pal625_encode(e,i,rgb,input+i*DG_PAL_H);
+    dg_pal_encoder_destroy(e);
+    dg_vhs_options o={.profile=DG_VHS_SP,.player_seed=7,.tape_seed=33};
+    CHECK(!dg_vhs_record(NULL,COUNT,&o) && !dg_vhs_record(input,SIZE_MAX,&o));
+    CHECK(!dg_vhs_record(input,10,&o) && !dg_vhs_record(input,COUNT,NULL));
+    CHECK(!dg_vhs_count(NULL) && !dg_vhs_load(NULL) && !dg_vhs_save(NULL,NULL));
+    dg_vhs_tape *t=dg_vhs_record(input,COUNT,&o);
+    CHECK(t && dg_vhs_count(t)==COUNT);
+    CHECK(!dg_vhs_replay(t,first,COUNT-1,&o,NULL,NULL));
+    CHECK(!dg_vhs_replay(t,NULL,COUNT,&o,NULL,NULL));
+    result r={0};
+    CHECK(dg_vhs_play(input,first,COUNT,&o,measure,&r) && r.lines==576);
+    memset(input,0,sizeof input);
+    // No material setting supplied by the deck may change the stored recording.
+    o.tape_seed=55;
+    o.scar=(dg_vhs_scar){48,5,1};
+    o.custom_dropouts=true;
+    o.dropouts=10;
+    CHECK(!dg_vhs_replay(t,again,COUNT,&o,interrupt,NULL));
+    for (int sign=-1;sign<=1;sign+=2) {
+        r=(result){.delta=sign};
+        o.tracking_um=sign*49;
+        CHECK(dg_vhs_replay(t,again,COUNT,&o,measure,&r) && r.lines==576);
+        CHECK(memcmp(again,first,sizeof first));
+    }
+    o.tracking_um=0;
+    CHECK(dg_vhs_replay(t,again,COUNT,&o,NULL,NULL));
+    CHECK(!memcmp(again,first,sizeof first));
+    o.tracking_um=NAN;
+    CHECK(!dg_vhs_replay(t,again,COUNT,&o,NULL,NULL));
+    dg_vhs_destroy(t);
+    dg_vhs_destroy(NULL);
+    return 0;
+}

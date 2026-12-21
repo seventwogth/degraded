@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Соседняя дорожка · PAL VHS</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f1e9;color:#1c302b;font:16px/1.48 system-ui,sans-serif}
+main{max-width:1020px;padding:26px 22px;margin:auto}
+header,.row,.caption{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{border-bottom:2px solid;padding-bottom:10px;font:600 14px monospace;letter-spacing:.04em}
+h1{font-size:clamp(30px,5vw,46px);letter-spacing:-.045em;line-height:1.13;margin:24px 0 12px}
+p{max-width:840px;margin:0 0 18px}
+h2{font-size:17px;margin:0 0 8px}
+nav{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin:8px 0 12px}
+button{border:1px solid #8d988d;border-radius:5px;background:none;color:inherit;padding:10px 2px;
+font:600 16px/1.4 system-ui;cursor:pointer;font-variant-numeric:tabular-nums}
+button[aria-pressed=true]{background:#22483f;color:white;border-color:#22483f}
+button:hover{border-color:#132d27}
+section{background:#132d27;color:#f2f4ea;border-radius:6px;padding:18px 20px 14px}
+.setup{display:grid;grid-template-columns:1.15fr 1fr;align-items:center;gap:22px;margin-bottom:14px}
+#diagram{display:block;width:100%;font:13px system-ui;fill:#f2f4ea}
+#head{transition:transform .16s ease}
+.level{display:grid;grid-template-columns:1fr 58px;gap:6px;margin-bottom:9px;font-size:14px}
+.level strong{color:#b0e8c7;font:16px monospace;text-align:right}
+.meter{height:5px;grid-column:1/-1;background:#36554c;border-radius:2px;overflow:hidden}
+.meter div{height:100%;background:#b0e8c7}
+#sidebar,#chromabar{background:#ffb17c}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.view{position:relative;overflow:hidden;aspect-ratio:3.2;background:#192320;border-radius:2px}
+.view img{position:absolute;width:100%;height:1200%;top:-250%;image-rendering:pixelated}
+.caption{font-size:14px;margin:0 0 6px}
+.caption b{font-weight:600}
+.caption span{color:#c0d3cc}
+.row{margin-top:15px;border-top:1px solid #426156;padding-top:13px;flex-wrap:wrap}
+.row b{color:#b0e8c7;font-size:22px;font-variant-numeric:tabular-nums}
+#explain{min-height:44px;margin:6px 0 0;font-size:15px}
+footer{font-size:14px;margin:14px 0}
+@media(max-width:680px){
+  main{padding:16px 12px}header{font-size:12px}h1{margin-top:16px}
+  nav{grid-template-columns:repeat(3,1fr)}button{font-size:15px;padding:7px 2px}
+  section{padding:12px}.setup,.pair{grid-template-columns:1fr;gap:9px}.setup{margin-bottom:8px}
+  .level{font-size:13px;margin-bottom:6px}.caption{font-size:13px}
+  .row{font-size:14px;margin-top:10px}.row b{font-size:18px}
+}
+@media(prefers-reduced-motion:reduce){#head{transition:none}}
+</style>
+<main>
+<header><span>DEGRADED</span><span>PAL VHS / НАВОДКИ</span></header>
+<h1>Откуда на сером поле полосы?</h1>
+<p>На первой дорожке обеих кассет записан один и тот же серый сигнал. На соседней у кассеты А тоже серое поле, у Б — цветные полосы. Сместите головку и сравните, что она считывает с первой дорожки.</p>
+<h2>Смещение головки, мкм</h2>
+<nav aria-label="Смещение головки в микрометрах"></nav>
+<section>
+<div class="setup">
+<svg id="diagram" viewBox="0 0 432 147" role="img" aria-label="Перекрытие головки с первой и соседней дорожками">
+  <rect x="0" y="38" width="130" height="74" fill="#1a3730"/>
+  <rect x="131" y="38" width="144" height="74" fill="#355d51"/>
+  <rect x="281" y="38" width="144" height="74" fill="#604433"/>
+  <text x="64" y="80" text-anchor="middle">Край</text>
+  <text x="203" y="80" text-anchor="middle">Дорожка 1</text>
+  <text x="353" y="80" text-anchor="middle">Дорожка 2</text>
+  <path d="M203 27V125 M353 27V125" stroke="#bad8cc" stroke-dasharray="3 5" opacity=".5"/>
+  <g id="head">
+    <rect x="-72" y="31" width="144" height="88" rx="4" fill="#e3fff4" fill-opacity=".08" stroke="#e3fff4" stroke-width="2"/>
+    <path d="M-5 24H5L0 31Z" fill="#e3fff4"/>
+    <text y="16" text-anchor="middle">Головка</text>
+  </g>
+  <text x="203" y="142" text-anchor="middle">0</text>
+  <text x="353" y="142" text-anchor="middle">+49 мкм</text>
+</svg>
+<div>
+  <div class="level">ЧМ первой дорожки<strong id="main"></strong><div class="meter"><div id="mainbar"></div></div></div>
+  <div class="level">ЧМ соседней дорожки<strong id="side"></strong><div class="meter"><div id="sidebar"></div></div></div>
+  <div class="level">Цветность соседней дорожки<strong id="chroma"></strong><div class="meter"><div id="chromabar"></div></div></div>
+</div>
+</div>
+<div class="pair">
+  <div><div class="caption"><b>Кассета А</b><span>Рядом серое поле</span></div><div class="view"><img id="grey" alt="Первое поле с серой соседней дорожкой"></div></div>
+  <div><div class="caption"><b>Кассета Б</b><span>Рядом полосы</span></div><div class="view"><img id="bars" alt="Первое поле с цветной соседней дорожкой"></div></div>
+</div>
+<div aria-live="polite">
+  <div class="row"><span>Разность на выходе CVBS</span><b id="diff"></b></div>
+  <p id="explain"></p>
+</div>
+</section>
+<footer>Показаны строки 121–168 первого поля после декодирования PAL с увеличением по вертикали. Индикаторы показывают среднеквадратичные амплитуды на кассете Б в относительных единицах до ограничителя. Для сравнения двух выходов взят один и тот же участок активного сигнала.</footer>
+</main>
+<script>
+const runs=/* DATA */;
+const el=id=>document.getElementById(id);
+const signed=n=>(n>0?"+":"")+String(n).replace(".",",").replace("-","−");
+const buttons=runs.map((r,i)=>{
+  const b=document.createElement("button");
+  b.textContent=signed(r.offset);
+  b.onclick=()=>show(i);
+  document.querySelector("nav").append(b);
+  return b;
+});
+function show(i){
+  const r=runs[i];
+  buttons.forEach((b,j)=>b.setAttribute("aria-pressed",i===j));
+  el("head").setAttribute("transform","translate("+(203+150*r.offset/49)+" 0)");
+  for(const [id,v] of [["main",r.main],["side",r.adjacent],["chroma",r.chroma]]){
+    el(id).textContent=v.toFixed(4).replace(".",",");
+    el(id+"bar").style.width=Math.min(100,v*100)+"%";
+  }
+  for(const id of ["bars","grey"]) el(id).src="data:image/png;base64,"+r[id];
+  el("diff").textContent=r.difference.toFixed(2).replace(".",",")+" мВ RMS";
+  el("explain").textContent=[
+    "Головка ушла к началу записи. Основной сигнал ослаб, но с этой стороны соседней записи нет. Оба выхода совпадают.",
+    "Головка находится по центру первой дорожки. По её выходу невозможно определить, что записано на второй.",
+    "Часть головки уже над второй дорожкой. На сером поле кассеты Б проявляется цветной рисунок.",
+    "Головка перекрывает половину первой дорожки. У кассеты Б цветные полосы с соседней записи становятся отчётливо видны.",
+    "Перекрытие с соседом выросло, но наводка цветности уменьшилась. Из-за разницы азимутов разные части головки принимают сигнал в разных фазах.",
+    "Головка целиком над второй дорожкой. Азимут головки остался прежним, поэтому падает уровень ЧМ и усиливается шум."
+  ][i];
+}
+show(3);
+</script>
+</html>

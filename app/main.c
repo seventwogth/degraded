@@ -14,7 +14,7 @@
 #include <sys/stat.h>
 
 typedef struct {
-    const char *out, *input, *image;
+    const char *out, *input, *image, *vhs_save;
     unsigned block, drop_first, drop_count, width, height, frames;
     uint32_t seed;
     double echo,noise,channel_c_pf,sync_r,sync_c_pf;
@@ -31,10 +31,10 @@ static void usage(FILE *f) {
           "         [--loaded] [--echo GAIN] [--noise PEAK_V] [--seed N]\n"
           "         [--channel-c-pf PF] [--sync-r OHMS] [--sync-c-pf PF]\n"
           "         [--block N] [--drop-burst FIRST COUNT]\n"
-          "         [--pal03 black|50i|25p|image|video|replay] [--no-title]\n"
+          "         [--pal03 black|50i|25p|image|video|replay|tape] [--no-title]\n"
           "         [--display] [--crt-video] [--exposure-ms MS] [--decay-ms MS]\n"
           "         [--vhs sp|worn|tracking] [--tape-seed N] [--dropouts N] [--compensate]\n"
-          "         [--vhs-scar X_MM Y_MM RADIUS_MM] [--tracking-um -49..49]\n"
+          "         [--vhs-save NEW.dgv] [--vhs-scar X_MM Y_MM RADIUS_MM] [--tracking-um -49..49]\n"
           "         [--instability 0..2] [--event-rate 0..12] [--flywheel]\n"
           "         [--camcorder] [--ccd-smear GAIN] (image or camcorder, 0..1)\n"
           "         [--frames N] (limit video to N complete PAL frames)\n"
@@ -51,6 +51,7 @@ static void usage(FILE *f) {
           "      --projected accepts 3D radiance with depth of field supplied by the renderer.\n"
           "CRT: --crt-video adds crt.rgb (768x576 RGB24, 50 fps) to --display.\n"
           "VHS: PAL-03 only. --seed sets player and channel noise.\n"
+          "     --pal03 tape --input FILE.dgv reads saved tracks. Tape damage is stored.\n"
           "     --dropouts overrides tape damage (0..10 starts per field).\n"
           "     --instability enables transport faults and TV hold. Event rate is per second.\n"
           "     --flywheel keeps the receiver running through damaged sync on replay.\n"
@@ -117,7 +118,11 @@ static bool parse(options *o,int argc,char **argv) {
             else if (!strcmp(arg,"image")) o->scene=SCENE_IMAGE;
             else if (!strcmp(arg,"video")) o->scene=SCENE_VIDEO;
             else if (!strcmp(arg,"replay")) o->scene=SCENE_REPLAY;
+            else if (!strcmp(arg,"tape")) o->scene=SCENE_TAPE;
             else return false;
+        } else if (!strcmp(key,"--vhs-save")) {
+            if (o->vhs_save) return false;
+            o->vhs_save=arg;
         } else if (!strcmp(key,"--vhs")) {
             if (!strcmp(arg,"sp")) o->vhs.profile=DG_VHS_SP;
             else if (!strcmp(arg,"worn")) o->vhs.profile=DG_VHS_WORN;
@@ -213,6 +218,9 @@ static bool parse(options *o,int argc,char **argv) {
     if (o->width && o->scene!=SCENE_VIDEO) return false;
     if (!o->width) { o->width=768; o->height=DG_PAL_ROWS; }
     if (o->camera.smear && o->scene!=SCENE_IMAGE && !o->camera.camcorder) return false;
+    if (o->scene==SCENE_TAPE && (o->vhs_save || o->tape_seed_set || o->vhs.custom_dropouts ||
+                                 o->vhs.scar.radius_mm)) return false;
+    if ((o->vhs_save || o->scene==SCENE_TAPE) && !o->vhs.profile) o->vhs.profile=DG_VHS_SP;
     if ((o->preview || o->vhs.profile || o->flywheel) && !o->scene) return false;
     if (!o->vhs.profile && (o->vhs.instability>=0 || o->vhs.event_rate>=0)) return false;
     if (o->vhs.instability<0) o->vhs.instability=o->vhs.event_rate>=0 ? 1 : 0;
@@ -224,7 +232,8 @@ static bool parse(options *o,int argc,char **argv) {
     o->vhs.player_seed=o->seed;
     if (o->no_title && o->scene!=SCENE_50I && o->scene!=SCENE_25P) return false;
     if (o->scene) return !o->drop_count && (o->image!=NULL)==(o->scene==SCENE_IMAGE)
-                         && (o->input!=NULL)==(o->scene==SCENE_REPLAY || o->scene==SCENE_VIDEO);
+                         && (o->input!=NULL)==(o->scene==SCENE_REPLAY || o->scene==SCENE_VIDEO ||
+                                               o->scene==SCENE_TAPE);
     return !(o->input && (o->image || o->drop_count));
 }
 
@@ -245,12 +254,12 @@ static bool trace_line(void *context,const dg_vhs_trace *t) {
     return true;
 }
 
-static bool play(const options *o,const double *source,size_t length,result *res) {
+static bool play(const options *o,const dg_vhs_tape *tape,size_t length,result *res) {
     res->playback=malloc(length*sizeof(double));
     res->trace_capacity=length/DG_PAL_H+1;
     res->trace=malloc(res->trace_capacity*sizeof(*res->trace));
     return res->playback && res->trace &&
-        dg_vhs_play(source,res->playback,length,&o->vhs,trace_line,res);
+        dg_vhs_replay(tape,res->playback,length,&o->vhs,trace_line,res);
 }
 
 static bool write_trace(const char *path,const result *res) {
@@ -259,6 +268,7 @@ static bool write_trace(const char *path,const result *res) {
     bool ok=fputs("sample,offset_samples,contact,switching,drop_first,drop_length,replaced",f)>=0;
     if (res->flywheel) ok=ok && fputs(",crease,slip,fade,sync_gain,burst_gain,burst_error_rad",f)>=0;
     ok=ok && fputs(",track,head_x_mm,head_y_mm,cross_um,overlap,scar_first,scar_length",f)>=0;
+    ok=ok && fputs(",side_delta,side_overlap,main_rf,side_rf,mixed_rf,side_chroma",f)>=0;
     ok=ok && fputc('\n',f)!=EOF;
     for (size_t i=0;ok && i<res->traces;++i) {
         const dg_vhs_trace *t=res->trace+i;
@@ -268,6 +278,8 @@ static bool write_trace(const char *path,const result *res) {
             t->slip,t->fade,t->sync_gain,t->burst_gain,t->burst_error)>=0;
         ok=ok && fprintf(f,",%" PRIu32 ",%.9f,%.9f,%.6f,%.6f,%u,%u",t->track,
             t->x_mm,t->y_mm,t->cross_um,t->overlap,t->scar_first,t->scar_length)>=0;
+        ok=ok && fprintf(f,",%d,%.9f,%.9f,%.9f,%.9f,%.9f",t->side_delta,t->side_overlap,
+            t->main_rf,t->side_rf,t->mixed_rf,t->side_chroma)>=0;
         ok=ok && fputc('\n',f)!=EOF;
     }
     return fclose(f)==0 && ok;
@@ -426,25 +438,62 @@ int main(int argc,char **argv) {
                   .decay=1,.exposure=40,.block=257,.seed=1,.sync_r=620,.sync_c_pf=510};
     if (argc==2 && !strcmp(argv[1],"--help")) { usage(stdout); return 0; }
     if (!parse(&opts,argc,argv)) { usage(stderr); return 2; }
+    struct stat file;
+    if (opts.vhs_save && stat(opts.vhs_save,&file)==0) {
+        fprintf(stderr,"VHS image already exists: %s\n",opts.vhs_save);
+        return 1;
+    }
     size_t length=(opts.scene ? DG_PAL_CYCLE : DEMO_LINES)*DG_PAL_H;
-    double *source=opts.scene==SCENE_VIDEO ? video625(opts.input,opts.width,opts.height,&opts.camera,opts.frames,&length) :
+    double *source=opts.scene==SCENE_TAPE ? NULL :
+                    opts.scene==SCENE_VIDEO ? video625(opts.input,opts.width,opts.height,&opts.camera,opts.frames,&length) :
                     opts.input ? read_signal(opts.input,&length) :
                     opts.scene ? generate625(opts.scene,!opts.no_title,opts.image,&opts.camera) :
                     generate(opts.image,opts.drop_first,opts.drop_count);
     result res={.fields=opts.scene!=SCENE_LINES,.flywheel=opts.flywheel};
     int status=1;
-    if (!source) fputs("Cannot load or generate the source.\n",stderr);
-    else if (opts.vhs.profile && !play(&opts,source,length,&res))
-        fputs("VHS needs an identifiable PAL-03 recording.\n",stderr);
-    else if (!render(&opts,res.playback ? res.playback : source,length,&res))
+    dg_vhs_tape *tape=NULL;
+    if (opts.scene==SCENE_TAPE) {
+        tape=dg_vhs_load(opts.input);
+        length=dg_vhs_count(tape);
+        if (!tape) {
+            fputs("Cannot load VHS tape image.\n",stderr);
+            goto done;
+        }
+    } else if (!source) {
+        fputs("Cannot load or generate the source.\n",stderr);
+        goto done;
+    } else if (opts.vhs.profile) {
+        tape=dg_vhs_record(source,length,&opts.vhs);
+        if (!tape) {
+            fputs("VHS needs an identifiable PAL-03 recording.\n",stderr);
+            goto done;
+        }
+        if (opts.scene==SCENE_REPLAY) {
+            free(source);
+            source=NULL;
+        }
+    }
+    if (tape && !play(&opts,tape,length,&res)) {
+        fputs("VHS playback failed.\n",stderr);
+        goto done;
+    }
+    if (!opts.vhs_save) {
+        dg_vhs_destroy(tape);
+        tape=NULL;
+    }
+    if (!render(&opts,res.playback ? res.playback : source,length,&res))
         fputs("Render failed.\n",stderr);
     else if (!res.count) fputs(opts.scene ? "No identified PAL fields.\n" : "No complete PAL-01 lines found.\n",stderr);
     else if (!save(&opts,source,length,&res)) fputs("Cannot save output.\n",stderr);
+    else if (opts.vhs_save && !dg_vhs_save(tape,opts.vhs_save))
+        fprintf(stderr,"Cannot create VHS image: %s\n",opts.vhs_save);
     else {
         printf("%zu samples, %zu lines, %zu with color. Output: %s/decoded.png\n",
                length,res.count,res.colors,opts.out);
         status=0;
     }
+done:
+    dg_vhs_destroy(tape);
     free(res.trace);
     free(res.playback);
     free(res.lines);

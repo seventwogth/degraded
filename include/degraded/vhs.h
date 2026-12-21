@@ -35,9 +35,30 @@ typedef struct {
     double x_mm,y_mm; // Head centre at the start of the active window.
     double cross_um,overlap;
     unsigned scar_first,scar_length; // Explicit defect, separate from random damage.
+    // Measured before the limiter and additive electronics noise. RF levels
+    // are RMS magnitudes of complex amplitudes over the active part of a line.
+    double main_rf,side_rf,mixed_rf,side_chroma;
+    double side_overlap; // Sum over other recorded tracks in the aperture.
+    int side_delta; // Strongest geometric overlap relative to track, 0 if absent.
 } dg_vhs_trace;
 
 typedef bool (*dg_vhs_probe)(void *context,const dg_vhs_trace *trace);
+
+// Immutable PAL SP medium. One slant track per 20 ms field. Record copies
+// the material settings and stores the two magnetic bands at 24 MHz.
+// Profile selects the recording bandwidth and default damage at write time.
+typedef struct dg_vhs_tape dg_vhs_tape;
+dg_vhs_tape *dg_vhs_record(const double *input,size_t count,const dg_vhs_options *options);
+void dg_vhs_destroy(dg_vhs_tape *tape);
+size_t dg_vhs_count(const dg_vhs_tape *tape);
+// Save to a new path. Load returns NULL on unsupported or malformed images.
+bool dg_vhs_save(const dg_vhs_tape *tape,const char *path);
+dg_vhs_tape *dg_vhs_load(const char *path);
+// Output has exactly dg_vhs_count(tape) samples. Each call starts a new
+// pass. Player profile, tracking, seed, transport and compensation can vary.
+// Tape seed, dropouts and scar always come from the medium.
+bool dg_vhs_replay(const dg_vhs_tape *tape,double *output,size_t count,
+                   const dg_vhs_options *player,dg_vhs_probe probe,void *context);
 
 // Offline approximation for a complete PAL-03 stream at 24 MHz. Non-overlapping
 // buffers of count doubles in volts. Output is rounded to float32 for replay.

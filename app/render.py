@@ -285,7 +285,7 @@ def export(folder, output, screen):
 
 def main():
     p = ArgumentParser(description=__doc__)
-    p.add_argument('input', type=Path, help='image, video, EXR folder, linear .f32 or RGB24 .rgb')
+    p.add_argument('input', type=Path, help='image, video, EXR folder, linear .f32, RGB24 .rgb or VHS .dgv')
     p.add_argument('output', type=Path, help='MP4 or final PNG')
     p.add_argument('--exe', type=Path, default=ROOT/'build/degraded')
     p.add_argument('--keep', type=Path, help='save diagnostics and signals to a new folder')
@@ -304,6 +304,7 @@ def main():
     for key in ('gain', 'f-number', 'shutter-ms', 'focus-m', 'ccd-smear', 'decay-ms', 'exposure-ms'):
         p.add_argument('--'+key, type=float)
     p.add_argument('--vhs', choices=['off','sp','worn','tracking'], default='sp')
+    p.add_argument('--vhs-save', type=Path, help='also save the magnetic tracks to a new .dgv file')
     p.add_argument('--seed', type=seed_value, help='take and playback seed, uint32 or random')
     p.add_argument('--camera-seed', type=seed_value, help='independent camera take, uint32 or random')
     p.add_argument('--device-seed', type=seed_value, help='fixed sensor pattern, uint32 or random')
@@ -316,6 +317,16 @@ def main():
     p.add_argument('--compensate', action='store_true')
     p.add_argument('--screen', choices=['crt','direct'], default='crt')
     a = p.parse_args()
+    from_tape = a.input.suffix.lower() == '.dgv'
+    if a.vhs_save and (a.vhs_save.suffix.lower() != '.dgv' or a.vhs_save.exists()):
+        p.error('--vhs-save needs a new .dgv file')
+    if from_tape:
+        if any(x is not None for x in (a.tape_seed, a.vhs_scar, a.dropouts, a.vhs_save)):
+            p.error('the .dgv input already contains the recording and tape damage')
+        if a.linear_rgb or a.start or a.randomize or a.degrade or any(getattr(a, k) is not None for k in
+                (*DEGRADED, 'camera_seed', 'device_seed', 'camera', 'input_size', 'input_fps', 'seconds',
+                 'focus_m', 'f_number', 'shutter_ms', 'gain', 'ccd_smear')):
+            p.error('a .dgv input plays the full recording without source or camera settings')
     select_take(a)
     if a.camera == 'off' and any(getattr(a, k) is not None for k in (*DEGRADED, 'camera_seed', 'device_seed')):
         p.error('custom source height and sensor controls require an active camera')
@@ -335,7 +346,7 @@ def main():
         p.error('--input-fps must be between 1 and 1000')
     if a.screen == 'direct' and (a.decay_ms is not None or a.exposure_ms is not None):
         p.error('screen controls require --screen crt')
-    if a.vhs == 'off' and (a.compensate or any(x is not None for x in
+    if a.vhs == 'off' and (from_tape or a.vhs_save or a.compensate or any(x is not None for x in
                            (a.tape_seed, a.dropouts, a.instability, a.event_rate, a.vhs_scar, a.tracking_um))):
         p.error('tape controls require VHS')
     if a.tracking_um is not None and not -49 <= a.tracking_um <= 49:
@@ -365,12 +376,15 @@ def main():
     with tempfile.TemporaryDirectory(dir=a.output.parent) as work:
         tmp = Path(work)
         folder = a.keep or tmp/'signals'
-        flags = prepare(a, tmp)
+        flags = ['tape', '--input', a.input] if from_tape else prepare(a, tmp)
         if a.seconds:
             flags += ['--frames', str(round(a.seconds*25))]
         folder.mkdir(parents=True)
         if a.vhs != 'off':
             flags += ['--vhs', a.vhs]
+            if a.vhs_save:
+                a.vhs_save.parent.mkdir(parents=True, exist_ok=True)
+                flags += ['--vhs-save', a.vhs_save]
             if a.instability:
                 flags += ['--instability', str(a.instability), '--event-rate', str(a.event_rate)]
             if a.tape_seed is not None:
@@ -390,15 +404,21 @@ def main():
             if a.exposure_ms is not None:
                 flags += ['--exposure-ms', str(a.exposure_ms)]
         if a.keep:
-            settings = {k: getattr(a,k) or 0 for k in DEGRADED}
-            settings.update(seeds, vhs=a.vhs, dropouts=a.dropouts,
-                            instability=a.instability, event_rate=a.event_rate)
-            if a.camera != 'off':
+            settings = dict(seeds, vhs=a.vhs, instability=a.instability, event_rate=a.event_rate)
+            if from_tape:
+                settings['vhs_input'] = str(a.input)
+            else:
+                settings.update({k: getattr(a,k) or 0 for k in DEGRADED}, dropouts=a.dropouts)
+            if not from_tape and a.camera != 'off':
                 settings.setdefault('camera_seed', a.seed)
                 settings.setdefault('device_seed', 1)
             if a.vhs != 'off':
-                settings.setdefault('tape_seed', 1)
-                settings.update(vhs_scar=a.vhs_scar, tracking_um=a.tracking_um)
+                if not from_tape:
+                    settings.setdefault('tape_seed', 1)
+                    settings.update(vhs_scar=a.vhs_scar)
+                if a.vhs_save:
+                    settings['vhs_save'] = str(a.vhs_save)
+                settings.update(tracking_um=a.tracking_um, compensate=a.compensate)
             (folder/'take.json').write_text(json.dumps(settings, indent=2)+'\n')
         subprocess.run([a.exe.resolve(), '--out', folder, '--seed', str(a.seed),
                         '--pal03', *flags], check=True, stdout=subprocess.DEVNULL)
