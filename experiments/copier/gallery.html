@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Копия копии · Degraded</title>
+<style>
+:root {color-scheme:dark;--orange:#ff9458;--blue:#79d3dd;--muted:#acb4b5;--line:#374041}
+* {box-sizing:border-box}
+body {margin:auto;max-width:1360px;padding:0 3%;background:#101414;color:#f0f1ee;font:16px/1.45 system-ui,sans-serif}
+header,footer,.row,.labels,.key,nav {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,footer {padding:19px 0;font-size:14px;color:var(--muted)}
+header {border-bottom:1px solid var(--line)}
+header strong {color:white;letter-spacing:.06em;font-size:17px}
+header strong:before {display:inline-block;content:"";background:repeating-linear-gradient(90deg,var(--orange) 0 4px,transparent 4px 8px);transform:skewX(-18deg);width:36px;height:16px;margin:0 13px 0 3px;vertical-align:-1px}
+a {color:inherit;text-underline-offset:4px}
+a:hover {color:white}
+header a:first-of-type,footer a {margin-left:auto}
+h1 {font-size:clamp(30px,4vw,48px);letter-spacing:-.045em;line-height:1.05;margin:24px 0 12px}
+main {display:grid;grid-template-columns:minmax(0,2fr) minmax(324px,1fr);gap:3%;align-items:start}
+.labels {justify-content:space-between;margin:14px 0 9px;font-size:14px}
+.labels b {color:var(--orange)}
+button,select {background:#1b2222;border:1px solid #485251;border-radius:5px;color:inherit;font:inherit;font-size:14px;padding:8px 11px;cursor:pointer}
+button:hover,select:hover {border-color:#adb7b7}
+button:disabled {opacity:.38;cursor:default}
+button[aria-pressed=true] {background:var(--orange);color:#181a18;border-color:var(--orange)}
+#viewer {position:relative;overflow:hidden;aspect-ratio:1000/740;--cut:33%;background:#282e2d;user-select:none}
+#viewer img {position:absolute;display:block;pointer-events:none}
+#mask {position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+#handle {position:absolute;top:0;bottom:0;left:var(--cut);height:100%;width:2px;background:var(--orange);transform:translateX(-1px);box-shadow:0 0 4px #0006}
+#handle:after {position:absolute;content:"‹  ›";white-space:pre;top:50%;left:50%;transform:translate(-50%,-50%);border-radius:24px;background:var(--orange);padding:2px 9px 5px;color:#171c19;font:bold 20px system-ui;box-shadow:0 1px 5px #0004}
+#split {position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:pan-y}
+#viewer:focus-within {outline:2px solid var(--orange);outline-offset:3px}
+nav {justify-content:space-between;margin-top:14px;gap:8px}
+nav select {max-width:100%}
+aside {padding-top:14px;font-variant-numeric:tabular-nums}
+.row {justify-content:space-between;gap:6px}
+small,p {color:var(--muted);font-size:14px}
+p {margin:12px 0}
+#num {font:bold 44px/1.15 ui-monospace,monospace;margin-right:7px}
+#back,#next {width:45px;font-size:19px;padding:6px}
+#gen {width:100%;margin:18px 0 10px;accent-color:var(--orange);cursor:pointer}
+#stops button {flex:1;padding:6px 0}
+section {border-top:1px solid var(--line);padding:19px 0 0;margin-top:23px}
+#metric {width:100%;font-size:16px;font-weight:600}
+.key {color:var(--blue);margin:10px 0;font-size:14px}
+.key b {margin-left:auto;font:600 18px ui-monospace,monospace}
+.key:before {content:"";display:block;width:18px;border-top:3px solid currentColor}
+.key.chain {color:var(--orange)}
+svg {display:block;width:100%;margin:5px 0;cursor:crosshair;overflow:visible;touch-action:pan-y}
+footer {border-top:1px solid var(--line);margin:28px 0}
+@media(max-width:900px) {
+  body {max-width:760px;padding:0 4%}
+  main {grid-template-columns:1fr;gap:0}
+  aside {padding-top:24px}
+  #num {font-size:32px}
+  .labels {margin-top:7px}
+  nav select {flex:auto}
+  header {font-size:12px;gap:8px}
+  header strong {font-size:14px}
+  header strong:before {width:20px}
+  header span {display:none}
+  footer a {margin-left:0}
+}
+</style>
+<header><strong>DEGRADED</strong> / PRINT–01 <span> &nbsp; 100 × 74 мм &nbsp; · &nbsp; 254 dpi</span>
+<a href="metrics.csv" download>Измерения CSV ↓</a></header>
+<h1>Копия копии</h1>
+<main>
+<article>
+  <div class="labels"><span id="label"></span><b id="rightLabel"></b></div>
+  <div id="viewer">
+    <img id="right" alt="Последовательная копия">
+    <div id="mask"><img id="left" alt="Лист для сравнения"></div>
+    <div id="handle"></div>
+    <input id="split" type="range" min="0" max="100" value="33" aria-label="Положение границы">
+  </div>
+  <nav>
+    <select id="compare" aria-label="Что показывать слева">
+      <option value="direct">Слева · с оригинала</option>
+      <option value="original">Слева · оригинал</option>
+      <option value="previous">Слева · предыдущий лист</option>
+    </select>
+    <select id="crop" aria-label="Область листа">
+      <option>Весь лист</option><option>Фотография</option><option>Решётки и штрихи</option>
+      <option>Серый клин</option><option>Мелкий шрифт</option>
+    </select>
+    <a id="download" download>Лист PNG ↓</a>
+  </nav>
+  <p>Перетащите границу по листу. Справа каждый отпечаток становится оригиналом для следующего. Слева можно выбрать копию с исходного листа при тех же условиях.</p>
+</article>
+<aside>
+  <div class="row"><div><small>Поколение</small><div><output id="num" for="gen"></output><small>/ 50</small></div></div>
+  <div class="row"><button id="back" aria-label="Назад">←</button><button id="next" aria-label="Вперёд">→</button></div></div>
+  <input id="gen" type="range" min="0" max="50" value="10" aria-label="Поколение">
+  <div class="row" id="stops"></div>
+  <section>
+    <select id="metric" aria-label="Величина на графике"></select>
+    <svg id="plot" viewBox="0 0 340 154" role="img" aria-label="Изменение по поколениям"></svg>
+    <div class="key chain">Копия копии <b id="chainValue"></b></div>
+    <div class="key">С оригинала <b id="directValue"></b></div>
+    <p id="note"></p>
+  </section>
+  <section>
+    <small>Положение листа в цепочке</small>
+    <div class="row"><span>Сдвиг X / Y</span><b id="xy"></b></div>
+    <div class="row"><span>Масштаб</span><b id="zoom"></b></div>
+    <p>На экране листы до совмещения. Для измерений сдвиг и масштаб учтены по четырём угловым меткам.</p>
+  </section>
+</aside>
+</main>
+<footer>Модель монохромного копира · параметры для опыта, без аппаратной калибровки
+<a href="settings.json" download>Настройки JSON ↓</a>
+<a href="readings.csv" download>Повторные сканы CSV ↓</a></footer>
+<script>
+const data = __DATA__;
+const el = id => document.getElementById(id);
+const gen=el('gen'), plot=el('plot'), metric=el('metric'), viewer=el('viewer');
+const pad = n => String(n).padStart(2, '0');
+const fmt = (v,d) => v.toFixed(d).replace('.', ',');
+const fields = [
+  ['midtone_pct','Полутона на клине','%',2,'Доля точек серого клина с отражением между 0,25 и 0,75. Чем меньше доля, тем резче переход от чёрного к белому.'],
+  ['black_pct','Площадь чёрного','%',2,'Доля точек с отражением ниже 0,5 в рабочей области мишени.'],
+  ['mae_original','Ошибка от оригинала','',4,'Средняя абсолютная разница отражения в рабочей области по сравнению с исходным листом.'],
+  ['mae_previous','Ошибка от прошлого листа','',4,'Расхождение с предыдущим листом той же серии. В контрольной серии каждый лист напечатан с оригинала.'],
+  ...['dark','light'].flatMap((ink,i) => [
+    [ink+'_min_px','Мин. штрих · '+['чёрный','белый'][i],'точ.',0,'Наименьшая исходная толщина, при которой штрих сохранился хотя бы на 95 % длины. Пропуск означает, что такого штриха нет. Одна точка равна 0,1 мм.'],
+    [ink+'_gaps','Разрывы · '+['чёрные','белые'][i],'',0,'Внутренние пробелы на шести штрихах. Полностью исчезнувший штрих учитывается отдельно.'],
+    [ink+'_lost','Пропало · '+['чёрные','белые'][i],'из 6',0,'Число полностью исчезнувших штрихов исходной толщиной от 0,1 до 0,8 мм.']
+  ]),
+  ...[32,16,8,4].map(p=>['amplitude_'+p,'Решётка · '+String(10/p).replace('.',',')+' пар/мм','',4,'Амплитуда основной гармоники в отражённом свете. На оригинале она равна 0,30. После проявления тонером форма волны меняется.']),
+  ['variance_5','Дисперсия × 1000','',3,'Дисперсия отражения на центральной серой площадке, умноженная на 1000. На оригинале отражение равно 0,5.']
+];
+fields.forEach(([key,title],i)=>metric.add(new Option(title,i)));
+function graph(n) {
+  const [key,title,unit,digits,note]=fields[metric.selectedIndex];
+  const series=['direct','chain'].map(k=>data[k].map(row=>key==='variance_5'?row[key]*1000:row[key]));
+  const peak=Math.max(...series.flat(),0.00001);
+  const step=peak>=10 ? 5 : peak>=1 ? 1 : peak>=.1 ? .1 : .01;
+  const max=Math.ceil(peak/(2*step))*2*step;
+  const X=i=>30+6*i, Y=v=>128-116*v/max;
+  const colors=['#79d3dd','#ff9458'];
+  let svg='';
+  for (const i of [0,10,20,30,40,50]) {
+    svg+='<path d="M'+X(i)+' 10V128" stroke="#374041"/><text x="'+X(i)+'" y="146" text-anchor="middle">'+i+'</text>';
+  }
+  svg+='<path d="M30 128H330 M30 70H330 M30 12H330" stroke="#374041"/>';
+  svg+='<path d="M'+X(n)+' 6V130" stroke="#e8e9e3" stroke-dasharray="3 3"/>';
+  series.forEach((values,s)=>{
+    let path='';
+    values.forEach((v,i)=>{
+      if (v!==null) path+=(i && values[i-1]!==null?'L':'M')+X(i)+' '+Y(v)+' ';
+    });
+    svg+='<path d="'+path+'" fill="none" stroke="'+colors[s]+'" stroke-width="2.3" stroke-linejoin="round"/>';
+    if (values[n]!==null) svg+='<circle cx="'+X(n)+'" cy="'+Y(values[n])+'" r="4" fill="'+colors[s]+'" stroke="#101414"/>';
+    el(s?'chainValue':'directValue').textContent=values[n]===null?'—':fmt(values[n],digits)+' '+unit;
+  });
+  for (const v of [0,max/2,max]) svg+='<text x="26" y="'+(Y(v)+4)+'" text-anchor="end">'+(v===0?'0':fmt(v,max>=10?0:max>=1?1:2))+'</text>';
+  plot.innerHTML='<g fill="#b9c1c2" font-size="10.5">'+svg+'</g>';
+  el('note').textContent=note;
+}
+function show(n) {
+  gen.value=n;
+  const mode=el('compare').value, current=data.chain[n];
+  const left=mode==='direct'?data.direct[n]:data.chain[mode==='previous'?Math.max(0,n-1):0];
+  el('num').textContent=pad(n);
+  el('back').disabled=n===0;
+  el('next').disabled=n===50;
+  for(const b of el('stops').children) b.setAttribute('aria-pressed',Number(b.textContent)===n);
+  el('label').textContent=left.sheet==='original'?'Оригинал':mode==='direct'?'С оригинала · '+pad(n):'Копия · '+pad(n-1);
+  el('rightLabel').textContent=n?'Копия копии · '+pad(n):'Оригинал';
+  el('left').src=left.sheet+'.png';
+  el('right').src=el('download').href=current.sheet+'.png';
+  el('xy').textContent=fmt(current.dx_px/10,2)+' / '+fmt(current.dy_px/10,2)+' мм';
+  el('zoom').textContent=fmt(current.scale*100,2)+' %';
+  graph(n);
+}
+for(const n of [0,1,5,10,25,50]) {
+  const b=document.createElement('button');
+  b.textContent=pad(n);
+  b.onclick=()=>show(n);
+  el('stops').append(b);
+}
+el('crop').onchange=()=>{
+  const [x,y,w,h]=[[0,0,1000,740],[65,82,462,352],[536,82,400,352],[65,426,870,180],[65,584,870,140]][el('crop').selectedIndex];
+  viewer.style.aspectRatio=w+'/'+h;
+  for(const img of viewer.querySelectorAll('img')) {
+    img.style.width=(100000/w)+'%';
+    img.style.left=(-100*x/w)+'%';
+    img.style.top=(-100*y/h)+'%';
+  }
+};
+el('split').oninput=e=>viewer.style.setProperty('--cut',e.target.value+'%');
+el('back').onclick=()=>show(+gen.value-1);
+el('next').onclick=()=>show(+gen.value+1);
+gen.oninput=el('compare').onchange=()=>show(+gen.value);
+metric.onchange=()=>graph(+gen.value);
+function pick(e) {
+  const box=plot.getBoundingClientRect();
+  show(Math.max(0,Math.min(50,Math.round(((e.clientX-box.left)*340/box.width-30)/6))));
+}
+plot.onpointerdown=e=>{plot.setPointerCapture(e.pointerId);pick(e)};
+plot.onpointermove=e=>{if(plot.hasPointerCapture(e.pointerId)) pick(e)};
+el('crop').onchange();
+show(+gen.value);
+</script>
+</html>

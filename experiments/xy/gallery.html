@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Стереосигнал и луч · Degraded</title>
+<style>
+:root{color-scheme:dark;--ink:#eef2ef;--muted:#adb8b6;--rule:#364342;--mint:#7af2bc;--orange:#ffa16a}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{max-width:1240px;margin:auto;padding:0 4%;background:#101414;color:var(--ink);font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header,footer,nav,.row,.legend{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header,footer{font-size:14px;color:var(--muted);padding:20px 0}
+header{border-bottom:1px solid var(--rule)}
+header strong{color:white;font-size:17px;letter-spacing:.06em}
+header strong:before{display:inline-block;content:"";width:36px;height:16px;background:repeating-linear-gradient(90deg,var(--orange) 0 4px,transparent 4px 8px);transform:skewX(-18deg);vertical-align:-1px;margin:0 12px 0 4px}
+a{color:inherit;text-underline-offset:4px}
+a:hover{color:white}
+h1{font-size:clamp(30px,4vw,46px);letter-spacing:-.04em;margin:22px 0;line-height:1.1}
+button,select{font:inherit;font-size:14px;color:var(--ink);background:#1b2222;border:1px solid #495654;border-radius:5px;padding:9px 12px;cursor:pointer}
+button:hover,select:hover{border-color:var(--muted)}
+button[aria-pressed=true],#run{background:var(--mint);color:#10261c;border-color:var(--mint);font-weight:600}
+small,p,.legend{font-size:14px;color:var(--muted)}
+p{margin:11px 0}
+main{display:grid;grid-template-columns:minmax(0,1.24fr) minmax(360px,1fr);gap:4%}
+#glass{position:relative;aspect-ratio:1;background:#060f10;border:1px solid #374842}
+#screen{width:100%;display:block}
+#grid{position:absolute;inset:0;opacity:.23;background:linear-gradient(#548c78 1px,transparent 1px),linear-gradient(90deg,#548c78 1px,transparent 1px);background-size:10% 10%;pointer-events:none}
+#cursor{position:absolute;width:16px;height:16px;border:2px solid var(--orange);border-radius:50%;box-shadow:0 0 0 1px #111;transform:translate(-50%,-50%);pointer-events:none}
+nav{margin:14px 0;font-size:14px}
+nav label{cursor:pointer}
+input{accent-color:var(--mint)}
+input[type=range]{cursor:pointer;width:100%;margin:12px 0}
+#view{max-width:100%}
+#time,.num,#reading{font-family:ui-monospace,monospace}
+#time{color:var(--mint);font-size:18px}
+.ticks{display:grid;grid-template-columns:39% 41% 20%;font-size:12px;color:var(--muted)}
+.ticks span:last-child{text-align:right}
+#modes{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+#modes button{padding:10px 5px}
+section,footer{border-top:1px solid var(--rule);padding-top:16px;margin-top:20px}
+#ratio{color:var(--mint);font:600 36px ui-monospace,monospace}
+#bars{display:grid;gap:8px;margin:14px 0}
+.bar{display:grid;grid-template-columns:100px 1fr 90px;gap:8px;align-items:center;font-size:14px;color:var(--muted)}
+.bar b{height:6px;background:#506965}
+.bar .num{text-align:right}
+.active{color:var(--mint)}
+.active b{background:var(--mint)}
+#signal{display:block;width:100%;cursor:crosshair;touch-action:pan-y;margin:10px 0}
+.legend span:first-child{color:var(--mint)}
+.legend span:last-child{color:var(--orange)}
+#reading{color:var(--muted);font-size:13px;min-height:22px}
+#probe{margin:5px 0}
+footer{margin-bottom:15px}
+@media(max-width:900px){
+ main{grid-template-columns:1fr;gap:15px}
+ body{max-width:690px}
+ #modes{margin-top:5px}
+ h1{margin:16px 0}
+}
+@media(max-width:540px){
+ header span{display:none}
+ header strong{font-size:14px}
+ header strong:before{width:21px}
+ header,footer,nav{font-size:13px}
+ button,select{font-size:13px;padding:8px 9px}
+ #modes button{padding:8px 2px}
+ .bar{grid-template-columns:88px 1fr 84px;font-size:13px}
+ .legend{font-size:12px}
+}
+</style>
+<header><div><strong>DEGRADED</strong> &nbsp; / &nbsp; XY–01</div>
+<span>48 кГц &nbsp; · &nbsp; 24 лепестка &nbsp; · &nbsp; 200 мс</span><a href="metrics.csv" download>Измерения CSV ↓</a></header>
+<h1>Стереосигнал и луч</h1>
+<main>
+<article>
+  <div id="glass"><img id="screen" alt="След электронного луча на экране"><div id="grid" hidden></div><i id="cursor" hidden></i></div>
+  <nav>
+    <select id="view" aria-label="Режим экрана">
+      <option value="dose">Энергия луча</option><option value="light">Свет за 200 мс</option>
+      <option value="soft">Расфокусировка</option><option value="trail">Послесвечение</option>
+    </select>
+    <label><input id="lines" type="checkbox"> Сетка</label><a id="save" download>Кадр PNG ↓</a>
+  </nav>
+  <div class="row"><button id="run">▶ Проход луча</button><span id="time"></span></div>
+  <input id="frame" type="range" min="0" max="59" value="0" aria-label="Экспозиция">
+  <div class="ticks"><span>4,17 мс</span><span>100 мс</span><span>250 мс</span></div>
+  <p id="explain"></p>
+</article>
+<aside>
+  <small>Обход контура</small>
+  <div id="modes">
+    <button data-mode="uniform">Равномерно</button><button data-mode="brake">Замедление</button>
+    <button data-mode="hold">Остановка · 2 мс</button><button data-mode="level">Коррекция тока</button>
+  </div>
+  <p id="note"></p>
+  <section>
+    <div class="row"><div>Энергия у вершины<br><small>К равномерному обходу</small></div><output id="ratio"></output></div>
+    <div id="bars"></div>
+    <p>Сумма в радиусе 8 пикселей у верхнего лепестка за полный обход при фокусе σ = 1,2 пикселя. Единица — микросекунда при полном токе. Сумма по всему экрану во всех режимах равна 100 мс.</p>
+  </section>
+  <section>
+    <div class="row"><span>Поворот у вершины</span>
+      <select id="chart" aria-label="Сигналы на графике"><option>Скорость и ток</option><option>X и Y</option></select>
+    </div>
+    <div class="legend"><span id="first"></span><span id="second"></span></div>
+    <svg id="signal" viewBox="0 0 440 130" role="img" aria-label="Осциллограмма отрезка вблизи верхней вершины"></svg>
+    <input id="probe" type="range" min="0" max="399" value="199" aria-label="Отсчёт на осциллограмме">
+    <div id="reading"></div>
+    <p>Выберите точку на графике, чтобы найти её на контуре. Слева в WAV записан X, справа Y. Ток Z хранится отдельно.</p>
+    <nav><a id="wav" download>Стерео WAV ↓</a><a id="z" download>Ток Z ↓</a><a href="settings.json" download>Параметры ↓</a></nav>
+  </section>
+</aside>
+</main>
+<footer><span>Модель XY · экспоненциальное затухание 8 мс · условная палитра</span>
+<div class="row" id="movie"><a href="etude.mp4">Этюд · 12 с ↗</a><a href="etude.wav" download>XY этюда ↓</a></div></footer>
+<script>
+const {settings,rows,traces,movie}=__DATA__;
+const el=id=>document.getElementById(id), fmt=(x,n=2)=>x.toFixed(n).replace('.',',');
+const view=el('view'), frame=el('frame'),probe=el('probe'),signal=el('signal');
+const notes={
+ uniform:'Одинаковое расстояние за одинаковое время. В пересечениях складывается энергия нескольких проходов.',
+ brake:'Луч замедляется у каждого из 24 поворотов. Ток постоянный, поэтому вершины светятся ярче.',
+ hold:'Луч останавливается на каждой вершине на 96 отсчётов. Остальную часть пути он проходит быстрее.',
+ level:'Стереозапись та же, что при замедлении. Уменьшаем ток в поворотах и увеличиваем на быстрых участках.'
+};
+const help={
+ dose:'Карта энергии за один обход. Нажмите «Проход луча» или передвиньте ползунок, чтобы увидеть движение с послесвечением.',
+ light:'Свет, излучённый за 200 мс второго обхода. В начале ещё виден след первого обхода, а часть энергии второго останется до следующего.',
+ soft:'Та же энергия и траектория. Ширина пятна увеличена с σ = 1,2 до 3 пикселей.',
+ trail:'Воспроизведение замедлено в 12 раз. Один кадр собирает свет за 4,17 мс. После 200 мс луч гаснет, и ещё 50 мс видно затухание.'
+};
+let mode='brake',timer=null;
+const names=['Равномерно','Замедление','Остановка','Коррекция'];
+const period=settings.sector*settings.tips;
+const idAt=j=>(period-200+j)%period;
+function display(){
+  const moving=view.value==='trail', f=+frame.value;
+  const key=moving?String(f).padStart(2,'0'):view.value;
+  el('screen').src=el('save').href=mode+'-'+key+'.png';
+  if(!moving)frame.value=47;
+  el('time').textContent=moving?fmt((f+1)*settings.window/settings.rate*1000)+' мс':'Обход · 200 мс';
+  el('explain').textContent=help[view.value];
+  el('cursor').hidden=true;
+}
+function pause(){
+  clearInterval(timer);timer=null;el('run').textContent='▶ Проход луча';
+}
+function advance(f){
+  frame.value=f;view.value='trail';display();
+}
+el('run').onclick=()=>{
+  if(timer!==null){pause();return}
+  if(view.value!=='trail'||+frame.value===+frame.max) advance(0);
+  el('run').textContent='Ⅱ Пауза';
+  timer=setInterval(()=>{advance(+frame.value+1);if(frame.value===frame.max)pause()},50);
+};
+view.onchange=()=>{pause();display()};
+frame.oninput=()=>{pause();advance(+frame.value)};
+el('lines').onchange=e=>el('grid').hidden=!e.target.checked;
+function chart(mark=false){
+  const {xy,z}=traces[mode], j=+probe.value, i=idAt(j), volts=el('chart').selectedIndex===1;
+  const X=k=>25+376*k/399, Y=t=>105-47*t;
+  const speed=k=>{
+    const a=xy[k],b=xy[(k+period-1)%period];
+    return Math.hypot(a[0]-b[0],a[1]-b[1])/128;
+  };
+  el('first').textContent=volts?'X · левый канал, В':'Скорость · пикс./отсчёт';
+  el('second').textContent=volts?'Y · правый канал, В':'Ток · %';
+  let g='';
+  for(const k of [0,1,2]){
+    g+='<path d="M25 '+Y(k)+'H401" stroke="#455552"/><text x="20" y="'+(Y(k)+4)+'" text-anchor="end">'+(volts?k-1:k)+'</text>';
+    if(!volts)g+='<text x="407" y="'+(Y(k)+4)+'" fill="#ffa16a">'+k*50+'%</text>';
+  }
+  g+='<text x="25" y="125">−4,15 мс</text><text x="213" y="125" text-anchor="middle">0</text><text x="401" y="125" text-anchor="end">+4,17 мс</text>';
+  for(const axis of [0,1]){
+    const list=Array.from({length:400},(_,k)=>{
+      const m=idAt(k);
+      return volts?1+xy[m][axis]/32768:axis?z[m%settings.sector]*2:speed(m);
+    });
+    const points=list.map((v,k)=>X(k)+','+Y(v)).join(' ');
+    const color=axis?'#ffa16a':'#7af2bc';
+    g+='<polyline fill="none" stroke-width="2" stroke="'+color+'" points="'+points+'"/>';
+    g+='<circle cx="'+X(j)+'" cy="'+Y(list[j])+'" r="4" fill="'+color+'"/>';
+  }
+  g+='<path d="M'+X(j)+' 4V109" stroke="white" stroke-dasharray="3 3"/>';
+  signal.innerHTML='<g fill="#b9c1c2" font-size="11">'+g+'</g>';
+  el('reading').textContent='X '+fmt(xy[i][0]/32768,3)+' В    Y '+fmt(xy[i][1]/32768,3)+' В    Z '+fmt(z[i%settings.sector]*100,1)+' %';
+  if(mark){
+    pause();if(view.value==='trail'){view.value='dose';display()}
+    const dot=el('cursor');dot.hidden=false;
+    dot.style.left=(50+50*xy[i][0]/32768)+'%';dot.style.top=(50-50*xy[i][1]/32768)+'%';
+  }
+}
+function select(key){
+  mode=key;
+  for(const b of el('modes').children) b.setAttribute('aria-pressed',b.dataset.mode===mode);
+  const target=rows.find(r=>r.mode===mode),max=Math.max(...rows.map(r=>r.tip_us));
+  el('bars').innerHTML=rows.map((r,k)=>'<div class="bar '+(r.mode===mode?'active':'')+'"><span>'+names[k]+'</span><b style="width:'+100*r.tip_us/max+'%"></b><span class="num">'+fmt(r.tip_us,1)+' мкс</span></div>').join('');
+  el('ratio').textContent=fmt(target.tip_us/rows[0].tip_us)+'×';
+  el('note').textContent=notes[mode];
+  el('wav').href=mode+'.wav';el('z').href=mode+'-z.f32';
+  display();chart();
+}
+el('movie').hidden=!movie;
+for(const b of el('modes').children)b.onclick=()=>select(b.dataset.mode);
+el('chart').onchange=()=>chart(true);
+probe.oninput=()=>chart(true);
+function pick(e){
+  const box=signal.getBoundingClientRect();
+  probe.value=Math.round(((e.clientX-box.left)*440/box.width-25)*399/376);
+  chart(true);
+}
+signal.onpointerdown=e=>{signal.setPointerCapture(e.pointerId);pick(e)};
+signal.onpointermove=e=>{if(signal.hasPointerCapture(e.pointerId))pick(e)};
+select(mode);
+</script>
+</html>

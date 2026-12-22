@@ -19,9 +19,9 @@ elseif(DG_SANITIZE)
     message(FATAL_ERROR "DG_SANITIZE requires GCC or Clang")
 endif()
 
-add_library(degraded_core STATIC src/signal.c src/pal.c src/pal625.c src/display.c src/crt.c
+add_library(degraded_core STATIC src/signal.c src/pal.c src/pal625.c src/display.c src/crt.c src/xy.c
     src/vhs.c src/vhs_record.c src/vhs_edit.c src/vhs_image.c
-    src/tape.c src/head.c src/magnetic.c src/cassette.c src/audio.c src/scan.c)
+    src/tape.c src/head.c src/magnetic.c src/cassette.c src/audio.c src/scan.c src/copier.c src/nipkow.c)
 target_include_directories(degraded_core PUBLIC include)
 if(NOT MSVC)
     target_link_libraries(degraded_core PUBLIC m)
@@ -40,7 +40,13 @@ if(DG_BUILD_CLI)
     target_link_libraries(diode_study PRIVATE degraded_core)
     add_executable(degraded_scan app/scan.c app/samples.c)
     target_link_libraries(degraded_scan PRIVATE degraded_core)
-    add_dependencies(degraded degraded_monitor degraded_tape degraded_scan diode_study)
+    add_executable(degraded_copier app/copier.c app/samples.c)
+    target_link_libraries(degraded_copier PRIVATE degraded_core)
+    add_executable(degraded_nipkow app/nipkow.c app/samples.c)
+    target_link_libraries(degraded_nipkow PRIVATE degraded_core)
+    add_executable(degraded_xy app/xy.c app/samples.c)
+    target_link_libraries(degraded_xy PRIVATE degraded_core)
+    add_dependencies(degraded degraded_monitor degraded_tape degraded_scan degraded_copier degraded_nipkow degraded_xy diode_study)
 endif()
 
 if(DG_VIDEO_STUDY)
@@ -55,7 +61,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(name signal pal fields display tape head magnetic audio vhs_surface scan)
+    foreach(name signal pal fields display tape head magnetic audio vhs_surface scan copier nipkow xy)
         add_executable(test_${name} tests/${name}.c)
         target_link_libraries(test_${name} PRIVATE degraded_core)
         add_test(NAME ${name} COMMAND test_${name})
@@ -85,6 +91,12 @@ if(BUILD_TESTING)
             message(FATAL_ERROR "PAL reference tests need NumPy and Pillow in ${Python3_EXECUTABLE}. "
                 "Install experiments/pal/requirements.txt or set -DPython3_EXECUTABLE=/path/to/python.")
         endif()
+        add_test(NAME xy_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/xy/check.py $<TARGET_FILE:degraded_xy>)
+        add_test(NAME nipkow_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/nipkow/check.py $<TARGET_FILE:degraded_nipkow>)
+        add_test(NAME copier_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/copier/check.py $<TARGET_FILE:degraded_copier>)
         add_test(NAME scan_reference COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/experiments/scan/study.py $<TARGET_FILE:degraded_scan>
             $<TARGET_FILE:degraded_tape> --check)
