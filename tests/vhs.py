@@ -109,6 +109,24 @@ def check(root):
     for item in ('vhs.csv', 'playback.f32'):
         assert (root/'repeat'/item).read_bytes() == (root/'worn'/item).read_bytes()
     np.testing.assert_array_equal(signal, np.fromfile(root/'source.f32','<f4'))
+
+    # Watch the same 8-field PAL sequence twice. The drum keeps alternating,
+    # but the startup error should decay instead of stamping every field.
+    repeated = root/'twice.f32'
+    repeated.write_bytes((original/'cvbs.f32').read_bytes()*2)
+    path = run('settle', 'replay', '--input', repeated, '--vhs', 'worn',
+               '--seed', '72', '--tape-seed', '702')
+    log = traces(path/'vhs.csv')
+    head = np.array([float(r['offset_samples']) for r in log[::288]])
+    assert len(head) == 16 and np.mean(abs(head[-6:])) < .6*np.mean(abs(head[:2]))
+    # A high incident rate exercises the optional transport disturbances.
+    path = run('incidents', 'replay', '--input', repeated, '--vhs', 'worn',
+               '--seed', '72', '--tape-seed', '702', '--instability', '.6', '--event-rate', '12')
+    incidents = traces(path/'vhs.csv')
+    assert gaps(log) == gaps(incidents)
+    for key in ('slip', 'fade'):
+        levels = np.array([float(r[key]) for r in incidents])
+        assert np.isfinite(levels).all() and levels.min() == 0 and levels.max() > .1
     # Two equal-width CCD highlights of different heights. No light in
     # other columns. Rectangular sources are constant in the interiors.
     photo = np.zeros((576,768),np.uint8)

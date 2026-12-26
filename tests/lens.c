@@ -103,5 +103,29 @@ int main(void) {
     CHECK(lens_project(optics,(const uint8_t *)scene,light));
     CHECK(fabs(light[288][250][1]-1)<.0001);
     lens_destroy(optics);
+
+    // Two highlights on different planes must exchange sharpness as
+    // the focus moves. Constant radiance must survive partial coverage.
+    static uint8_t depth[H][W][2];
+    for (int y=0;y<H;y++) memset(depth[y],255,W);
+    camera_settings rack={.lens=true,.depth="test",.depth_near_m=.1,.depth_far_m=12,.f_number=2};
+    optics=lens_create(W,H,&rack);
+    CHECK(optics && !lens_project(optics,(const uint8_t *)scene,light));
+    const uint8_t *rgb=(const uint8_t *)scene,*z=(const uint8_t *)depth;
+    CHECK(!lens_project_depth(optics,rgb,NULL,3,light));
+    CHECK(!lens_project_depth(optics,rgb,z,NAN,light));
+    CHECK(lens_project_depth(optics,rgb,z,.1,light));
+    CHECK(fabs(light[288][250][1]-center)<1e-6);
+    memset(scene,0,sizeof(scene));
+    for (int y=358;y<362;y++) {
+        memset(scene[y]+398,255,12);
+        memset(scene[y]+878,255,12);
+    }
+    CHECK(lens_project_depth(optics,rgb,z,.1,light));
+    double near=light[288][125][1],far=light[288][375][1];
+    CHECK(near>3*far && far>0);
+    CHECK(lens_project_depth(optics,rgb,z,12,light));
+    CHECK(light[288][125][1]<near/3 && light[288][375][1]>far*3);
+    lens_destroy(optics);
     return 0;
 }

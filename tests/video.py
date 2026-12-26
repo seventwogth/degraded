@@ -127,6 +127,33 @@ def check(root):
     for other in ('new-shot','new-device'):
         assert signal != (root/other/'cvbs.f32').read_bytes()
 
+    # At 50p the second field sees a different scene. Detail must use
+    # uncorrected neighbours from its own exposure, even at the field ends.
+    steps = np.full((2,576,768,3), 48, np.uint8)
+    steps[0,:,384:] = 200
+    steps[1,288:] = 200
+    steps.tofile(raw)
+    lens = ['--lens', '--source-height','0', '--gain','1', '--input-fps','50']
+    plain = run('detail-base', *lens)[0]
+    run('detail-zero', *lens, '--detail-h','0', '--detail-v','0', '--detail-radius','9')
+    assert (root/'detail-base'/'cvbs.f32').read_bytes() == (root/'detail-zero'/'cvbs.f32').read_bytes()
+    h = run('detail-h', *lens, '--detail-h','.45')[0]
+    v = run('detail-v', *lens, '--detail-v','.22')[0]
+    both = run('detail-both', *lens, '--detail-h','.45', '--detail-v','.22', '--detail-radius','5')[0]
+    # Even an axis-aligned step has some shading from the lens. Change
+    # only the other exposure instead of assuming zero orthogonal detail.
+    def repeated(index):
+        np.repeat(steps[index:index+1], 2, axis=0).tofile(raw)
+        return run(f'detail-repeat-{index}', *lens, '--detail-h','.45', '--detail-v','.22')[0,index]
+    np.testing.assert_array_equal(both[0], repeated(0))
+    np.testing.assert_array_equal(both[1], repeated(1))
+    steps.tofile(raw)
+    dh = (h-plain)[0,140:146,610:638].mean(axis=(0,2))
+    dv = (v-plain)[1,140:148,600:640].mean(axis=(1,2))
+    assert dh.min() < -8 and dh.max() > 8 and dv.min() < -3 and dv.max() > 3
+    wide = run('detail-wide', *lens, '--detail-h','.45', '--detail-radius','10')[0]
+    assert not np.array_equal(wide[0], h[0])
+
     # Projected light goes straight from a renderer to the sensor optics.
     # Two identical white patches diverge only above reference white.
     lamps = np.full((2,24,32,3), .01, dtype='<f4')
@@ -164,7 +191,8 @@ def check(root):
     with Image.open(root/'optical-photo'/'fields.png') as picture:
         np.testing.assert_array_equal(np.asarray(picture)[:576],after[0].reshape(576,1248,3))
     # Static PNGs also run the readout once for each field.
-    opts = ['--lens','--sensor-noise','1','--drift','1','--source-height','360']
+    opts = ['--lens','--sensor-noise','1','--drift','1','--source-height','360',
+            '--detail-h','.45','--detail-v','.22']
     subprocess.run([exe,'--pal03','image','--image',root/'panel.png',*opts,
                     '--out',root/'noisy-photo'], check=True)
     with Image.open(root/'noisy-photo'/'fields.png') as picture:
@@ -172,10 +200,35 @@ def check(root):
         assert not np.array_equal(fields[:576], fields[576:1152])
         np.testing.assert_array_equal(fields[:576],run('still', *opts, *size)[0].reshape(576,1248,3))
 
+    depth, track = root/'planes.d16', root/'focus.txt'
+    stripes = np.zeros((2,576,768,3), np.uint8)
+    stripes.reshape(2,576,32,24,3)[:,:,:,:12] = 210
+    stripes.tofile(raw)
+    planes = np.zeros(stripes.shape[:3], dtype='<u2')
+    planes[0,:,:384] = 65535
+    planes.tofile(depth)
+    track.write_text('.1\n12\n')
+    rack = run('rack', '--lens', '--depth', depth, '--focus-track', track, '--gain', '1')
+    # Frame 0 focuses the left half. In frame 1 the entire scene is far.
+    contrast = rack[:,:,:,120:500].std(axis=(2,3,4))
+    right = rack[:,:,:,700:1100].std(axis=(2,3,4))
+    assert (contrast[0] > 1.6*right[0]).all()
+    assert (right[1] > 1.6*right[0]).all() and (contrast[1] > 1.6*right[0]).all()
+    track.write_text('.1\nnan\n')
+    result = subprocess.run([exe,'--pal03','video','--input',raw,'--out',root/'badtrack',
+                             '--lens','--depth',depth,'--focus-track',track], capture_output=True)
+    assert result.returncode and b'Invalid focus' in result.stderr
+
     grey.tofile(raw)
-    for opts in (['--input-size', '768', '0'], ['--camcorder', '--focus-m', '2'],
+    for opts in (['--depth',depth], ['--lens','--depth',depth], ['--lens','--focus-track',track],
+                 ['--lens','--depth',depth,'--source-height','256'],
+                 ['--lens','--depth',depth,'--focus-m','3','--focus-track',track],
+                 ['--lens','--depth',depth,'--depth-near-m','2','--depth-far-m','1'],
+                 ['--input-size', '768', '0'], ['--camcorder', '--focus-m', '2'],
                  ['--lens','--source-height','577'], ['--lens','--drift','nan'],
                  ['--lens','--sensor-noise','-1'], ['--lens','--lag','1'],
+                 ['--detail-h','.5'], ['--lens','--detail-h','nan'], ['--lens','--detail-v','1.1'],
+                 ['--lens','--detail-radius','0'], ['--lens','--detail-radius','13'],
                  ['--camera-seed','0'], ['--device-seed','1'], ['--source-height','360'],
                  ['--projected'], ['--lens','--projected'],
                  ['--lens','--linear-rgb','--projected','--focus-m','3'],

@@ -32,7 +32,8 @@ typedef struct {
     int sign;
 } vhs_line;
 
-enum { MAP_CLEAN, MAP_WORN, MAP_CUSTOM };
+// Stored in .dgv. Keep the original two damage algorithms for saved media.
+enum { MAP_CLEAN, MAP_WORN, MAP_CUSTOM, MAP_CLUSTERED };
 struct dg_vhs_tape {
     uint32_t seed,map;
     double dropouts;

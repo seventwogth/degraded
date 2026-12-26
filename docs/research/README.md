@@ -28,7 +28,7 @@
 | [Видикон и цветная ПЗС](camera/sensors.md) | Рабочие режимы и спад тока Hitachi 7038, счёт фотонов, мозаика ICX409AK и шум по паре кадров |
 | [Panasonic WV-3110](camera/wv-3110.md) | Видикон S4094, предусилитель, привод диафрагмы, установка белого, две линии задержки и контрольные точки NTSC |
 | [Sony Handycam и Panasonic VHS-C](camera/camcorders.md) | Модификации ПЗС, приводы, АРУ, цифровая обработка и резкость на прямом выходе и после записи |
-| [Пять примеров художественной съёмки](visual/README.md) | [Покадровый разбор титра egobaby](visual/egobaby.md), [полоса на автомобиле в LIPSTICK](visual/lipstick.md), съёмка на VHS, перенос HD на кассету и Canon PowerShot SX200 IS |
+| [Художественная съёмка](visual/README.md) | [Ночной портрет в OUTLAST](visual/outlast.md), [покадровый разбор титра egobaby](visual/egobaby.md), [полоса на автомобиле в LIPSTICK](visual/lipstick.md), съёмка на VHS, перенос HD на кассету и Canon PowerShot SX200 IS |
 | [NTSC, PAL и SECAM в одинаковых условиях](television/comparison.md) | Варианты стандартов, одинаковые повреждения, преобразование 50 ↔ 59,94 поля/с и аппаратный пример BBC |
 | [NTSC-M и его частотный план](television/ntsc.md) | Четыре поля, уровень чёрного, оси I/Q, кодер AD725 и фильтрация яркости |
 | [PAL от строки до радиоканала](television/pal-reference.md) | Номиналы и допуски, восемь полей, переключение burst, 702 и 720 отсчётов, WSS и PALplus |

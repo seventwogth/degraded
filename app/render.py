@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FFMPEG = ['ffmpeg', '-nostdin', '-v', 'error', '-y']
 STILLS = {'.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.exr', '.hdr'}
 DEGRADED = dict(source_height=256, sensor_noise=1., drift=1., lag=.18)
+DETAIL = ('detail_h', 'detail_v', 'detail_radius')
 
 
 class TapeEdit(Action):
@@ -190,6 +191,9 @@ def prepare(args, tmp):
             still = len(paths) == 1
         elif still:
             fps = 25
+        elif args.depth and args.input_fps:
+            fps = args.input_fps
+            filters.append(f'fps={fps}:start_time=0')
         elif args.input_fps:
             fps = args.input_fps
         elif s.get('avg_frame_rate') in (None, '0/0') or s['avg_frame_rate'] != s.get('r_frame_rate'):
@@ -221,7 +225,7 @@ def prepare(args, tmp):
                 padded.tofile(output)
         size = 4*unit, 3*unit
 
-    if still:
+    if still and not args.depth:
         # Hold the image across both fields and give the receiver time to lock.
         data = dest.read_bytes()
         dest = tmp/'still.raw'
@@ -254,12 +258,28 @@ def prepare(args, tmp):
             dest = direct
         return ['video', '--input', dest, '--input-size', *map(str, size)]
     flags = ['video', '--input', dest, '--lens', '--input-size', *map(str, size), '--input-fps', str(fps)]
+    if args.depth:
+        depth = args.depth
+        stride = size[0]*size[1]*2
+        frames = dest.stat().st_size // (size[0]*size[1]*(12 if linear else 3))
+        planes, rest = divmod(depth.stat().st_size, stride)
+        if rest or planes < frames or (planes > frames and not args.seconds):
+            raise ValueError('expected one uint16 depth plane per input frame')
+        if planes > frames:
+            depth = tmp/'depth.d16'
+            with args.depth.open('rb') as src, depth.open('wb') as out:
+                for _ in range(frames):
+                    out.write(src.read(stride))
+        flags += ['--depth', depth, '--depth-near-m', str(args.depth_near_m),
+                  '--depth-far-m', str(args.depth_far_m)]
+        if args.focus_track:
+            flags += ['--focus-track', args.focus_track]
     if linear:
         flags.append('--linear-rgb')
     if camera == 'projected':
         flags.append('--projected')
     for key in ('focus_m', 'f_number', 'shutter_ms', 'gain', 'ccd_smear',
-                'camera_seed', 'device_seed', *DEGRADED):
+                'camera_seed', 'device_seed', *DEGRADED, *DETAIL):
         value = getattr(args, key)
         if value is None and key == 'ccd_smear':
             value = .002 if linear else .09
@@ -352,6 +372,26 @@ def present(a, tmp, folder, monitor=False):
     encoded.replace(a.output)
 
 
+def mixer_flags(a, tmp):
+    path = a.mix_b.resolve()
+    flags = ['--b-ppm', str(a.b_ppm), '--b-offset-ms', str(a.b_offset_ms)]
+    for time, gain in a.mix_point or ():
+        flags += ['--mix-point', str(time), str(gain)]
+    if path.suffix.lower() == '.f32':
+        return ['--mix-b',path,*flags]
+    if path.suffix.lower() != '.rgb':
+        # Independent 25p input to a second PAL encoder. No image blending.
+        dest = tmp/'b.rgb'
+        cmd = [*FFMPEG,'-ss',str(a.b_start),'-i',path,'-an']
+        if a.seconds:
+            duration = a.seconds*(1+a.b_ppm*1e-6)+max(0,a.b_offset_ms)/1000
+            cmd += ['-frames:v',str(math.ceil(25*duration))]
+        subprocess.run([*cmd,'-vf','fps=25,scale=768:576:force_original_aspect_ratio=increase,crop=768:576',
+                        '-pix_fmt','rgb24','-f','rawvideo',dest],check=True)
+        path = dest
+    return ['--mix-rgb',path,*flags]
+
+
 def main():
     p = ArgumentParser(description=__doc__)
     p.add_argument('input', type=Path, help='image, video, EXR folder, linear .f32, RGB24 .rgb or VHS .dgv')
@@ -364,10 +404,18 @@ def main():
     p.add_argument('--input-fps', type=float)
     p.add_argument('--input-size', type=int, nargs=2)
     p.add_argument('--camera', choices=['lens','projected','off'])
+    p.add_argument('--depth', type=Path, help='uint16le inverse depth per frame, white is near')
+    p.add_argument('--depth-near-m', type=float, help='virtual distance for white (default 0.1)')
+    p.add_argument('--depth-far-m', type=float, help='virtual distance for black (default 12)')
+    p.add_argument('--focus-track', type=Path, help='focus in metres per input frame, requires --depth')
     p.add_argument('--degrade', action='store_true', help='sensor noise, drift, lag and a fresh take')
     p.add_argument('--randomize', action='store_true', help='sample a camera and tape for the whole take')
     p.add_argument('--source-height', type=int, help='sample 1..576 rows before optics (default 256), 0 = native')
     p.add_argument('--sensor-noise', type=float, help='shot, readout and fixed pattern strength (0..3)')
+    p.add_argument('--detail-h', type=float, help='horizontal luma detail gain (0..1, default 0)')
+    p.add_argument('--detail-v', type=float, help='vertical luma detail gain within each field (0..1, default 0)')
+    p.add_argument('--detail-radius', type=int, choices=range(1,13), metavar='N',
+                   help='horizontal radius in 24 MHz samples (1..12, default 5)')
     p.add_argument('--drift', type=float, help='slow gain and white-balance drift (0..3)')
     p.add_argument('--lag', type=float, help='charge retained between fields (0..0.95)')
     for key in ('gain', 'f-number', 'shutter-ms', 'focus-m', 'ccd-smear', 'decay-ms', 'exposure-ms'):
@@ -390,6 +438,23 @@ def main():
     p.add_argument('--event-rate', type=float, help='incident attempts per second, 0..12, 0 for steady wear')
     p.add_argument('--compensate', action='store_true')
     p.add_argument('--chroma-2h', action='store_true', help='use the VHS playback colour comb filter')
+    p.add_argument('--pll', action='store_true', help='independent line, field and colour PLLs')
+    p.add_argument('--mix-b', type=Path, help='second video, PAL CVBS .f32 or 768x576 RGB24 .rgb at 25 fps')
+    p.add_argument('--b-start', type=float, help='start in second video (seconds)')
+    p.add_argument('--b-ppm', type=float, help='B clock offset (default +90 ppm)')
+    p.add_argument('--b-offset-ms', type=float, help='B phase advance in ms, negative delays it')
+    p.add_argument('--mix-point', type=float, action='append', nargs=2, metavar=('MS','B_GAIN'),
+                   help='linear voltage crossfade, ordered points, 0=A and 1=B')
+    p.add_argument('--tx-ppm', type=float, help='transmitter clock offset in ppm, enables PLL')
+    p.add_argument('--rx-ppm', type=float, help='free-running receiver offset in ppm, enables PLL')
+    p.add_argument('--v-ppm', type=float, help='free-running field oscillator offset in ppm')
+    p.add_argument('--colour-ppm', type=float, help='free-running colour oscillator offset in ppm')
+    for ref in ('h', 'v', 'burst'):
+        p.add_argument('--omit-'+ref, nargs=2, type=float, metavar=('START_MS','LENGTH_MS'),
+                       help='blank transmitter reference for one interval')
+    p.add_argument('--cvbs', action='append', nargs=3, metavar=('STAGE','A','B'),
+                   help='repeat in signal order before the receiver: sine Hz peak_V, noise peak_V seed, '
+                        'cut/unsync/window start_ms length_ms, feedback delay_us gain')
     p.add_argument('--screen', choices=['crt','direct'], default='crt')
     p.add_argument('--showcase', action='store_true', help='sequence of camera, VHS, feedback and sound cues')
     p.add_argument('--jobs', type=int, help='simultaneous two-second recordings in --showcase (default 2)')
@@ -404,14 +469,47 @@ def main():
     p.add_argument('--audio-echo', type=float, help='six alternating stereo returns at 200 ms, 0..1')
     p.add_argument('--credit', help='MP4 source credit and license')
     a = p.parse_args()
+    if a.mix_b:
+        if not a.mix_b.is_file() or a.mix_b.resolve()==a.output.resolve():
+            p.error('--mix-b requires a separate input file')
+        a.pll = True
+        a.b_start = a.b_start or 0
+        a.b_ppm = 90 if a.b_ppm is None else a.b_ppm
+        a.b_offset_ms = a.b_offset_ms or 0
+        if not (0 <= a.b_start < math.inf and -2000 <= a.b_ppm <= 2000 and math.isfinite(a.b_offset_ms)):
+            p.error('expected nonnegative B start, finite offset and B clock within +/-2000 ppm')
+        if a.b_start and a.mix_b.suffix.lower() in ('.rgb','.f32'):
+            p.error('--b-start is for encoded video. Use --b-offset-ms for raw input')
+        previous = -1
+        for time,gain in a.mix_point or ():
+            if not (0 <= time < math.inf and time > previous and 0 <= gain <= 1):
+                p.error('mix points need increasing nonnegative times and B gain in 0..1')
+            previous = time
+    elif any(x is not None for x in (a.b_start,a.b_ppm,a.b_offset_ms,a.mix_point)):
+        p.error('B controls require --mix-b')
+    clocks = ('tx_ppm', 'rx_ppm', 'v_ppm', 'colour_ppm')
+    intervals = ('omit_h', 'omit_v', 'omit_burst')
+    for name in clocks:
+        ppm = getattr(a, name)
+        limit = 20000 if name == 'v_ppm' else 2000
+        if ppm is not None:
+            if not -limit <= ppm <= limit:
+                p.error(f'--{name.replace("_","-")} must be between {-limit} and {limit} ppm')
+            a.pll = True
+    for name in intervals:
+        interval = getattr(a, name)
+        if interval:
+            if not (0 <= interval[0] < math.inf and 0 < interval[1] < math.inf):
+                p.error('reference omissions require non-negative start and positive duration')
+            a.pll = True
     a.media = a.input.is_file() and a.input.suffix.lower() not in STILLS | {'.f32','.rgb','.dgv'}
     manual = any(k is not None for k in (a.feedback, a.zoom, a.rotation, a.input_light, a.feedback_black, a.view))
     monitor = manual or a.delay_fields is not None
     if a.showcase:
         if not a.media or not a.seconds or a.output.suffix.lower() != '.mp4':
             p.error('--showcase requires a video, --seconds and MP4 output')
-        if manual or a.degrade or a.randomize or a.linear_rgb or a.chroma_2h or a.compensate or any(
-                getattr(a,k) is not None for k in (*DEGRADED, 'camera_seed', 'tape_seed', 'device_seed',
+        if manual or a.pll or a.cvbs or a.degrade or a.randomize or a.linear_rgb or a.chroma_2h or a.compensate or any(
+                getattr(a,k) is not None for k in (*DEGRADED, *DETAIL, 'camera_seed', 'tape_seed', 'device_seed',
                 'input_size','input_fps','camera','focus_m','f_number','shutter_ms','gain','ccd_smear',
                 'vhs','edits','vhs_save','vhs_scar','instability','event_rate','dropouts','tracking_um')):
             p.error('--showcase controls camera, tape, mixer and views')
@@ -441,6 +539,25 @@ def main():
             elif not lo <= getattr(a,name) <= hi:
                 p.error(f"--{name.replace('_','-')} must be between {lo} and {hi}")
     from_tape = a.input.suffix.lower() == '.dgv'
+    if a.depth:
+        if from_tape or a.showcase or a.camera not in (None, 'lens') or a.source_height:
+            p.error('--depth requires a native-resolution lens input')
+        if a.start:
+            p.error('trim RGB, depth and focus together before rendering with --depth')
+        if a.focus_track and a.focus_m is not None:
+            p.error('choose either --focus-track or --focus-m')
+        for path in (a.depth, a.focus_track):
+            if path and (not path.is_file() or path.resolve() == a.output.resolve()):
+                p.error(f'expected a separate camera input file: {path}')
+        a.camera, a.source_height = 'lens', 0
+        if a.depth_near_m is None:
+            a.depth_near_m = .1
+        if a.depth_far_m is None:
+            a.depth_far_m = 12
+        if not .1 <= a.depth_near_m < a.depth_far_m <= 10000:
+            p.error('depth distances require 0.1 <= near < far <= 10000')
+    elif a.focus_track or a.depth_near_m is not None or a.depth_far_m is not None:
+        p.error('depth distances and --focus-track require --depth')
     if a.vhs_save and (a.vhs_save.suffix.lower() != '.dgv' or a.vhs_save.exists()):
         p.error('--vhs-save needs a new .dgv file')
     if a.edits and not from_tape:
@@ -451,16 +568,16 @@ def main():
         if any(x is not None for x in (a.tape_seed, a.vhs_scar, a.dropouts)):
             p.error('the .dgv input already contains the recording and tape damage')
         if a.linear_rgb or a.start or a.randomize or a.degrade or any(getattr(a, k) is not None for k in
-                (*DEGRADED, 'camera_seed', 'device_seed', 'camera', 'input_size', 'input_fps', 'seconds',
+                (*DEGRADED, *DETAIL, 'camera_seed', 'device_seed', 'camera', 'input_size', 'input_fps', 'seconds',
                  'focus_m', 'f_number', 'shutter_ms', 'gain', 'ccd_smear')):
             p.error('a .dgv input plays the full recording without source or camera settings')
     select_take(a)
-    if a.camera == 'off' and any(getattr(a, k) is not None for k in (*DEGRADED, 'camera_seed', 'device_seed')):
+    if a.camera == 'off' and any(getattr(a, k) is not None for k in (*DEGRADED, *DETAIL, 'camera_seed', 'device_seed')):
         p.error('custom source height and sensor controls require an active camera')
     if a.source_height is None:
         a.source_height = DEGRADED['source_height']
     for key, bound in [('source_height',576), ('sensor_noise',3), ('drift',3), ('lag',.95),
-                       ('dropouts',10), ('instability',2), ('event_rate',12)]:
+                       ('detail_h',1), ('detail_v',1), ('dropouts',10), ('instability',2), ('event_rate',12)]:
         if getattr(a, key) is not None and not 0 <= getattr(a, key) <= bound:
             p.error(f"--{key.replace('_','-')} must be between 0 and {bound}")
     if not 0 <= a.start < math.inf:
@@ -509,6 +626,8 @@ def main():
             print(a.output)
             return
         flags = ['tape', '--input', a.input] if from_tape else prepare(a, tmp)
+        if a.mix_b:
+            flags += mixer_flags(a,tmp)
         for edit in a.edits or ():
             flags.extend(edit)
         if a.seconds:
@@ -533,6 +652,15 @@ def main():
                 flags.append('--compensate')
             if a.chroma_2h:
                 flags.append('--chroma-2h')
+        if a.pll:
+            flags.append('--pll')
+            for name in clocks:
+                flags += ['--'+name.replace('_','-'), str(getattr(a,name) or 0)]
+            for name in intervals:
+                if getattr(a,name):
+                    flags += ['--'+name.replace('_','-'), *map(str,getattr(a,name))]
+        for stage in a.cvbs or ():
+            flags.extend(['--cvbs', *stage])
         if monitor:
             flags += ['--raster-out', folder/'take.raster']
         elif a.screen == 'crt':
@@ -543,6 +671,14 @@ def main():
                 flags += ['--exposure-ms', str(a.exposure_ms)]
         if a.keep:
             settings = dict(seeds, vhs=a.vhs, instability=a.instability, event_rate=a.event_rate)
+            if a.mix_b:
+                settings.update(mix_b=str(a.mix_b), b_start=a.b_start, b_ppm=a.b_ppm,
+                                b_offset_ms=a.b_offset_ms, mix_point=a.mix_point)
+            if a.cvbs:
+                settings['cvbs'] = a.cvbs
+            if a.pll:
+                settings.update(pll=True, **{k: getattr(a,k) or 0 for k in clocks})
+                settings.update({k: getattr(a,k) for k in intervals if getattr(a,k)})
             if from_tape:
                 settings['vhs_input'] = str(a.input)
                 if a.edits:
@@ -550,6 +686,13 @@ def main():
             else:
                 settings.update({k: getattr(a,k) or 0 for k in DEGRADED}, dropouts=a.dropouts)
             if not from_tape and a.camera != 'off':
+                if a.depth:
+                    settings.update(depth=str(a.depth), depth_near_m=a.depth_near_m,
+                                    depth_far_m=a.depth_far_m, f_number=a.f_number or 2,
+                                    focus_track=str(a.focus_track) if a.focus_track else None,
+                                    focus_m=None if a.focus_track else (a.focus_m or 3))
+                settings.update(detail_h=a.detail_h or 0, detail_v=a.detail_v or 0,
+                                detail_radius=a.detail_radius or 5)
                 settings.setdefault('camera_seed', a.seed)
                 settings.setdefault('device_seed', 1)
             if a.vhs != 'off':

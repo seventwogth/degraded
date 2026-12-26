@@ -194,8 +194,8 @@ def study(args, folder):
     times = check_timing(mode, folder, args.chart)
     data = {"mode": mode, "size": SIZE[mode], "marks": damage, "results": results, "times": times}
     (folder / "measurements.json").write_text(json.dumps(data, indent=2) + "\n")
-    template = (HERE / "gallery.html").read_text()
-    (folder / "index.html").write_text(template.replace("/* DATA */", json.dumps(data)))
+    template = (HERE / "gallery.html").read_text(encoding="utf-8")
+    (folder / "index.html").write_text(template.replace("/* DATA */", json.dumps(data)), encoding="utf-8")
 
 
 def main():

@@ -23,7 +23,11 @@ typedef struct {
     dg_vhs_scar scar;
     double tracking_um; // Static offset normal to the track, -49..49 um.
     bool chroma_2h; // Average recovered chroma with the input two lines earlier.
+    bool truth; // Diagnostic map-based concealment, mutually exclusive with compensate.
 } dg_vhs_options;
+
+// At most two source defects per line. End is exclusive; empty = {0,0}.
+typedef struct { unsigned first,end; } dg_vhs_range;
 
 typedef struct {
     uint64_t start;
@@ -45,6 +49,8 @@ typedef struct {
     // the comb, including samples that bypass the filter.
     double chroma_in,chroma_out;
     unsigned comb_samples;
+    double slope,colour_delay; // samples across line, samples relative to Y
+    dg_vhs_range replaced_y[2],replaced_c[2]; // truth mode, output coordinates
 } dg_vhs_trace;
 
 typedef bool (*dg_vhs_probe)(void *context,const dg_vhs_trace *trace);
@@ -56,6 +62,13 @@ typedef struct dg_vhs_tape dg_vhs_tape;
 dg_vhs_tape *dg_vhs_record(const double *input,size_t count,const dg_vhs_options *options);
 void dg_vhs_destroy(dg_vhs_tape *tape);
 size_t dg_vhs_count(const dg_vhs_tape *tape);
+// Disjoint sample counts for a fixed-grid recording. Only picture windows
+// use magnetic readout. bypass = missing picture on a recognized field,
+// unknown = no field grid. The compatibility player copies both from input.
+typedef struct {
+    size_t picture,blanking,bypass,unknown;
+} dg_vhs_coverage;
+dg_vhs_coverage dg_vhs_inspect(const dg_vhs_tape *tape);
 // Save to a new path. Load returns NULL on unsupported or malformed images.
 bool dg_vhs_save(const dg_vhs_tape *tape,const char *path);
 dg_vhs_tape *dg_vhs_load(const char *path);

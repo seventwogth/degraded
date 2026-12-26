@@ -5,6 +5,10 @@
 
 #include <math.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -182,6 +186,9 @@ done:
 }
 
 int main(int argc,char **argv) {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdout),_O_BINARY)==-1) return 1;
+#endif
     lettering();
     if (argc==1) return animate();
     if (argc==2 && !strcmp(argv[1],"--pal")) return compare();

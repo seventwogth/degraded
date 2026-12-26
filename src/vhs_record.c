@@ -28,7 +28,7 @@ size_t dg_vhs_count(const dg_vhs_tape *t) { return t ? t->count : 0; }
 
 bool vhs_valid_medium(const dg_vhs_tape *t) {
     const dg_vhs_scar *s=&t->scar;
-    return t->map<=MAP_CUSTOM && t->dropouts>=0 && t->dropouts<=10 &&
+    return t->map<=MAP_CLUSTERED && t->dropouts>=0 && t->dropouts<=10 &&
         s->radius_mm>=0 && s->radius_mm<=12.65 && isfinite(s->x_mm) &&
         s->x_mm>=0 && s->y_mm>=0 && s->y_mm<=12.65;
 }
@@ -63,6 +63,38 @@ bool vhs_layout(const dg_vhs_tape *t,size_t *blank) {
     }
     *blank=t->count-active;
     return true;
+}
+
+dg_vhs_coverage dg_vhs_inspect(const dg_vhs_tape *t) {
+    dg_vhs_coverage report={0};
+    if (!t) return report;
+    report.picture=t->count-t->blank_count;
+    report.unknown=t->count;
+    size_t expected=0;
+    // A single field label establishes only its own 625 half-lines.
+    // Do not infer the next field from the previous one. Cap partial
+    // fields at the next observed origin or end of the recording.
+    for (size_t i=0;i<t->lines;) {
+        const vhs_line *l=&t->line[i];
+        size_t origin=(size_t)l->origin;
+        do { ++i; } while (i<t->lines && t->line[i].origin==origin);
+        size_t end=i<t->lines ? (size_t)t->line[i].origin : t->count;
+        size_t extent=end-origin;
+        if (extent>DG_PAL_FIELD) extent=DG_PAL_FIELD;
+        report.unknown-=extent;
+        bool second=l->field%2==0;
+        size_t offset=second ? 22*H+H/2 : 22*H;
+        for (unsigned row=0;row<288;++row,offset+=H) {
+            int left,right;
+            pal625_window((second ? 336 : 23)+row,&left,&right);
+            size_t start=offset+ACTIVE+left,limit=offset+ACTIVE+right;
+            if (start>=extent) break;
+            expected+=(limit<extent ? limit : extent)-start;
+        }
+    }
+    report.bypass=expected-report.picture;
+    report.blanking=t->count-report.unknown-expected;
+    return report;
 }
 
 static bool locate(void *context,const dg_pal_line *l) {
@@ -165,8 +197,8 @@ dg_vhs_tape *dg_vhs_record(const double *input,size_t count,const dg_vhs_options
     t->count=count;
     t->seed=o->tape_seed;
     t->scar=o->scar;
-    t->map=o->custom_dropouts ? MAP_CUSTOM : o->profile==DG_VHS_SP ? MAP_CLEAN : MAP_WORN;
-    t->dropouts=o->custom_dropouts ? o->dropouts : 0;
+    t->dropouts=o->custom_dropouts ? o->dropouts : o->profile==DG_VHS_SP ? 0 : 4./3;
+    t->map=t->dropouts==0 ? MAP_CLEAN : MAP_CLUSTERED;
     if (!vhs_valid_medium(t)) goto invalid;
     t->line=malloc((count/(ACTIVE+W))*sizeof(*t->line));
     dg_pal_receiver *rx=dg_pal_receiver_create(0);

@@ -25,8 +25,12 @@ def render(args, work, destination, frame=None, stdout=None):
          "PNG24:" + str(source)], input=frame, check=True)
     run([args.exe, "--image", source, "--out", work, *PRESETS[args.mode].split()],
         stdout=DEVNULL, check=True)
-    run(["magick", work / "decoded.png", "-filter", "Triangle", "-resize", "1024x768!",
-         "-strip", destination], stdout=stdout, check=True)
+    raw = run(["magick", work / "decoded.png", "-filter", "Triangle", "-resize", "1024x768!",
+         "-strip", "-depth", "8", destination], stdout=PIPE if stdout else None, check=True)
+    if stdout is not None:
+        if len(raw.stdout) != 1024 * 768 * 3:
+            raise ValueError("Invalid RGB24 frame size after resize")
+        stdout.write(raw.stdout)
 
 
 def frames(stream):
@@ -37,6 +41,8 @@ def frames(stream):
         if magic != b"P6\n" or depth != b"255\n":
             raise ValueError("Expected RGB24 PPM frames from FFmpeg")
         width, height = map(int, size.split())
+        if width <= 0 or height <= 0:
+            raise ValueError("Invalid PPM dimensions")
         count = width * height * 3
         data = stream.read(count)
         if len(data) != count:

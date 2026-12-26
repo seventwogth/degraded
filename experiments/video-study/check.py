@@ -7,6 +7,21 @@ from pathlib import Path
 
 import numpy as np
 
+from edges import edge_mask
+
+
+def check_edges():
+    image = np.full((7, 11, 3), 50, np.uint8)
+    image[:, 5:] = 55
+    assert not edge_mask(image).any()
+    image[:, 5:] = 105
+    mask = edge_mask(image)
+    assert np.all(np.abs(mask[:, 4:6].astype(int)-128) <= 1)
+    assert not mask[:, :4].any() and not mask[:, 6:].any()
+    np.testing.assert_array_equal(edge_mask(image.transpose(1, 0, 2)), mask.T)
+    image[:, 5:] = 200
+    assert np.all(edge_mask(image)[:, 4:6] == 255)
+
 
 def check_meter(executable):
     pixels = np.zeros((2, 480, 720, 3), np.uint8)
@@ -21,6 +36,9 @@ def check_meter(executable):
         assert line[f"x{y}"] == "16.0" and line[f"w{y}"] == "9"
     for bad in (b"", b"cut"):
         assert subprocess.run([executable], input=bad, capture_output=True).returncode == 1
+    # Windows text-mode stdin treats 0x1a as EOF and folds CRLF.
+    pixels[0, 0, 0] = (26, 13, 10)
+    assert subprocess.run([executable], input=pixels[0].tobytes(), capture_output=True).returncode == 0
     pixels.fill(0)
     for x in (0, 718):
         pixels[0, [260, 350, 440], x:x+2] = 255
@@ -105,6 +123,7 @@ if __name__ == "__main__":
     parser.add_argument("build", type=Path)
     parser.add_argument("--plot", type=Path)
     args = parser.parse_args()
+    check_edges()
     check_meter(args.build.resolve() / "measure")
     check_spot(args.build.resolve() / "spot")
     data = check_title(args.build.resolve() / "title")

@@ -12,6 +12,10 @@ typedef struct {
     unsigned source_height;
     double sensor_noise,drift,lag;
     uint32_t camera_seed,device_seed;
+    double detail_h,detail_v;
+    unsigned detail_radius; // 24 MHz samples, 0 selects the default (5)
+    const char *depth,*focus_track;
+    double depth_near_m,depth_far_m;
 } camera_settings;
 
 typedef struct lens lens;
@@ -21,5 +25,8 @@ void lens_destroy(lens *optics);
 // renderer (geometry and defocus supplied by the renderer). The output is
 // relative irradiance, before the shutter, saturation and readout.
 bool lens_project(lens *optics,const uint8_t *pixels,sensor_plane light);
+// One little-endian 16-bit inverse-depth sample per native input pixel.
+bool lens_project_depth(lens *optics,const uint8_t *pixels,const uint8_t *depth,
+                        double focus_m,sensor_plane light);
 
 #endif

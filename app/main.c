@@ -7,12 +7,18 @@
 #include "raster.h"
 
 #include <errno.h>
+#include <float.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 typedef struct {
     const char *clip;
@@ -20,16 +26,28 @@ typedef struct {
     double peak;
 } vhs_edit;
 
+typedef struct { size_t begin,end; } interval;
+
 typedef struct {
     const char *out, *input, *image, *vhs_save, *raster;
     unsigned block, drop_first, drop_count, width, height, frames;
     uint32_t seed;
     double echo,noise,channel_c_pf,sync_r,sync_c_pf;
-    bool loaded,no_title,preview,crt_video,flywheel;
+    dg_graph *channel;
+    dg_node wire;
+    bool loaded,no_title,preview,crt_video,flywheel,pll;
+    double tx_ppm,rx_ppm,v_ppm,colour_ppm;
+    const char *mix_path;
+    bool mix_rgb, mix_control;
+    double b_ppm,b_offset_ms;
+    dg_mix_point *points;
+    size_t point_count;
+    interval omit_h,omit_v,omit_burst;
     camera_settings camera;
     double exposure,decay;
     scene625 scene;
     dg_vhs_options vhs;
+    bool strict_record;
     vhs_edit *edits;
     size_t edit_count;
     bool tape_seed_set,camera_seed_set,sensor_controls,tracking_set;
@@ -41,8 +59,18 @@ static void usage(FILE *f) {
           "         [--channel-c-pf PF] [--sync-r OHMS] [--sync-c-pf PF]\n"
           "         [--block N] [--drop-burst FIRST COUNT]\n"
           "         [--pal03 black|50i|25p|image|video|replay|tape] [--no-title]\n"
+          "         [--cvbs sine HZ PEAK_V] [--cvbs noise PEAK_V SEED]\n"
+          "         [--cvbs cut START_MS LENGTH_MS] [--cvbs window START_MS LENGTH_MS]\n"
+          "         [--cvbs feedback DELAY_US GAIN] [--cvbs unsync START_MS LENGTH_MS]\n"
+          "         [--pll] [--tx-ppm N] [--rx-ppm N] (PAL-03, -2000..2000, implies PLL)\n"
+          "         [--v-ppm N] [--colour-ppm N] (field +/-20000, colour +/-2000)\n"
+          "         [--mix-b B.f32 | --mix-rgb B.rgb] [--b-ppm N] [--b-offset-ms MS]\n"
+          "         [--mix-point MS B_GAIN] (repeat in time order, gain 0..1)\n"
+          "         B: PAL CVBS at 24 MHz or RGB24 768x576 25p. Default A to B to A.\n"
+          "         [--omit-h START_MS MS] [--omit-v START_MS MS] [--omit-burst START_MS MS]\n"
           "         [--display] [--crt-video] [--exposure-ms MS] [--decay-ms MS]\n"
-          "         [--vhs sp|worn|tracking] [--tape-seed N] [--dropouts N] [--compensate]\n"
+          "         [--vhs sp|worn|tracking] [--tape-seed N] [--dropouts N] [--compensate|--vhs-truth]\n"
+          "         [--vhs-strict] (reject missing picture windows and unclassified samples)\n"
           "         [--vhs-save NEW.dgv] [--vhs-scar X_MM Y_MM RADIUS_MM] [--tracking-um -49..49]\n"
           "         [--chroma-2h] (VHS playback colour comb filter)\n"
           "         [--vhs-erase START_MS LENGTH_MS PEAK]\n"
@@ -53,7 +81,10 @@ static void usage(FILE *f) {
           "         [--frames N] (limit video to N complete PAL frames)\n"
           "         [--input-size WIDTH HEIGHT] (video)\n"
           "         [--lens [--focus-m M] [--f-number N] [--shutter-ms MS] [--gain G]]\n"
+          "         [--depth FILE [--depth-near-m M] [--depth-far-m M] [--focus-track FILE]]\n"
+          "         Depth: video with --lens, native uint16le inverse depth, focus in metres per frame.\n"
           "         [--source-height N] [--sensor-noise N] [--drift N] [--lag FRACTION]\n"
+          "         [--detail-h G] [--detail-v G] [--detail-radius N] (lens, gains 0..1, radius 1..12)\n"
           "         [--camera-seed N] [--device-seed N]\n"
           "         [--input-fps FPS] [--linear-rgb [--projected]] (video with --lens)\n"
           "Lens: image or video, includes camera. Defaults: focus 3 m, f/2, 20 ms, auto gain.\n"
@@ -75,6 +106,9 @@ static void usage(FILE *f) {
           "Camera: use --input-size for native RGB24 or --pal03 image --image file.png.\n"
           "         Centre crop to 4:3 and integrate in linear light on the sensor.\n"
           "Default: PAL-01 test pattern, 24 MHz, output in degraded-out/.\n"
+          "CVBS: repeat in signal order after PAL-03 or VHS playback, before the channel.\n"
+          "      Window bypasses all preceding stages outside the specified interval.\n"
+          "      Enables --flywheel. Feedback delay up to 1 s, absolute gain below 1.\n"
           "Channel: optional 100 ohm RC before both branches (0 pF bypasses it).\n"
           "Sync: 620 ohms, 510 pF. --loaded connects the branch without a buffer.\n"
           "Echo delay: 1 us. Burst loss: generated input only, zero-based lines.\n", f);
@@ -103,7 +137,7 @@ static bool parse_seed(const char *arg,uint32_t *seed) {
     return true;
 }
 
-static bool tape_time(const char *arg,size_t *sample) {
+static bool sample_time(const char *arg,size_t *sample) {
     double ms;
     if (!number(arg,&ms) || ms<0) return false;
     double n=round(ms*(DG_PAL_RATE/1000));
@@ -112,13 +146,50 @@ static bool tape_time(const char *arg,size_t *sample) {
     return true;
 }
 
+// Wire the patch in argument order. Only the single voltage reaches the
+// receiver, including during a cut. A delay can keep ringing across a cut.
+static bool patch(options *o,const char *kind,const char *a,const char *b) {
+    dg_graph *g=o->channel;
+    dg_node in=o->wire;
+    double x,y;
+    if (!strcmp(kind,"cut") || !strcmp(kind,"window") || !strcmp(kind,"unsync")) {
+        size_t start,count;
+        if (!sample_time(a,&start) || !sample_time(b,&count)) return false;
+        if (!strcmp(kind,"cut")) {
+            dg_node zero=dg_mix(g,DG_INPUT,0,DG_INPUT,0);
+            o->wire=dg_switch(g,in,zero,start,count);
+        } else if (!strcmp(kind,"unsync")) {
+            dg_node limited=dg_clip(g,in,-.12,DBL_MAX);
+            o->wire=dg_switch(g,in,limited,start,count);
+        } else o->wire=dg_switch(g,DG_INPUT,in,start,count);
+    } else if (!strcmp(kind,"noise")) {
+        uint32_t seed;
+        if (!number(a,&x) || !parse_seed(b,&seed)) return false;
+        o->wire=dg_mix(g,in,1,dg_noise(g,seed,x),1);
+    } else if (!strcmp(kind,"sine")) {
+        if (!number(a,&x) || !number(b,&y)) return false;
+        o->wire=dg_mix(g,in,1,dg_sine(g,x,y),1);
+    } else if (!strcmp(kind,"feedback")) {
+        if (!number(a,&x) || x<=0 || x>1e6 || !number(b,&y) || fabs(y)>=1) return false;
+        dg_node delay=dg_delay(g,in,(size_t)round(x*(DG_PAL_RATE/1000000.)));
+        o->wire=dg_mix(g,in,1,delay,y);
+        if (!dg_delay_connect(g,delay,o->wire)) return false;
+    } else return false;
+    o->flywheel=true;
+    return o->wire!=DG_INVALID;
+}
+
 static bool parse(options *o,int argc,char **argv) {
+    bool height_set=false;
     for (int i=1;i<argc;++i) {
         const char *key=argv[i];
         if (!strcmp(key,"--loaded")) { o->loaded=true; continue; }
+        if (!strcmp(key,"--vhs-truth")) { o->vhs.truth=true; continue; }
+        if (!strcmp(key,"--vhs-strict")) { o->strict_record=true; continue; }
         if (!strcmp(key,"--compensate")) { o->vhs.compensate=true; continue; }
         if (!strcmp(key,"--chroma-2h")) { o->vhs.chroma_2h=true; continue; }
         if (!strcmp(key,"--flywheel")) { o->flywheel=true; continue; }
+        if (!strcmp(key,"--pll")) { o->pll=true; continue; }
         if (!strcmp(key,"--crt-video")) { o->crt_video=o->preview=true; continue; }
         if (!strcmp(key,"--display")) { o->preview=true; continue; }
         if (!strcmp(key,"--camcorder")) { o->camera.camcorder=true; continue; }
@@ -132,6 +203,45 @@ static bool parse(options *o,int argc,char **argv) {
         else if (!strcmp(key,"--raster-out")) o->raster=arg;
         else if (!strcmp(key,"--input")) o->input=arg;
         else if (!strcmp(key,"--image")) o->image=arg;
+        else if (!strcmp(key,"--mix-b") || !strcmp(key,"--mix-rgb")) {
+            if (o->mix_path) return false;
+            o->mix_path=arg;
+            o->mix_rgb=!strcmp(key,"--mix-rgb");
+            o->pll=true;
+        } else if (!strcmp(key,"--b-ppm")) {
+            if (!number(arg,&o->b_ppm) || fabs(o->b_ppm)>2000) return false;
+            o->mix_control=true;
+        } else if (!strcmp(key,"--b-offset-ms")) {
+            if (!number(arg,&o->b_offset_ms) || fabs(o->b_offset_ms)>SIZE_MAX/(double)DG_PAL_RATE*1000) return false;
+            o->mix_control=true;
+        } else if (!strcmp(key,"--mix-point")) {
+            size_t at;
+            double gain;
+            if (!sample_time(arg,&at) || ++i==argc || !number(argv[i],&gain) || gain<0 || gain>1 ||
+                (o->point_count && at<=o->points[o->point_count-1].sample)) return false;
+            o->points[o->point_count++]=(dg_mix_point){at,gain};
+            o->mix_control=true;
+        }
+        else if (!strcmp(key,"--tx-ppm") || !strcmp(key,"--rx-ppm") ||
+                 !strcmp(key,"--v-ppm") || !strcmp(key,"--colour-ppm")) {
+            double *ppm=!strcmp(key,"--tx-ppm") ? &o->tx_ppm : !strcmp(key,"--rx-ppm") ? &o->rx_ppm :
+                        !strcmp(key,"--v-ppm") ? &o->v_ppm : &o->colour_ppm;
+            if (!number(arg,ppm) || fabs(*ppm)>(ppm==&o->v_ppm ? 20000 : 2000)) return false;
+            o->pll=true;
+        }
+        else if (!strcmp(key,"--omit-h") || !strcmp(key,"--omit-v") || !strcmp(key,"--omit-burst")) {
+            interval *window=!strcmp(key,"--omit-h") ? &o->omit_h :
+                             !strcmp(key,"--omit-v") ? &o->omit_v : &o->omit_burst;
+            size_t count;
+            if (window->end || !sample_time(arg,&window->begin) || ++i==argc ||
+                !sample_time(argv[i],&count) || !count || count>SIZE_MAX-window->begin) return false;
+            window->end=window->begin+count;
+            o->pll=true;
+        }
+        else if (!strcmp(key,"--cvbs")) {
+            if (argc-i<3 || !patch(o,arg,argv[i+1],argv[i+2])) return false;
+            i+=2;
+        }
         else if (!strcmp(key,"--frames")) {
             if (!integer(arg,UINT32_MAX,&o->frames) || !o->frames) return false;
         } else if (!strcmp(key,"--input-size")) {
@@ -150,10 +260,10 @@ static bool parse(options *o,int argc,char **argv) {
             vhs_edit *e=&o->edits[o->edit_count++];
             if (!strcmp(key,"--vhs-write")) {
                 e->clip=arg;
-                if (++i==argc || !tape_time(argv[i],&e->from) || ++i==argc) return false;
+                if (++i==argc || !sample_time(argv[i],&e->from) || ++i==argc) return false;
                 arg=argv[i];
             }
-            if (!tape_time(arg,&e->start) || ++i==argc || !tape_time(argv[i],&e->count) ||
+            if (!sample_time(arg,&e->start) || ++i==argc || !sample_time(argv[i],&e->count) ||
                 !e->count || ++i==argc || !number(argv[i],&e->peak) || e->peak<0) return false;
         } else if (!strcmp(key,"--vhs-save")) {
             if (o->vhs_save) return false;
@@ -185,6 +295,13 @@ static bool parse(options *o,int argc,char **argv) {
         } else if (!strcmp(key,"--exposure-ms")) {
             if (!number(arg,&o->exposure) || o->exposure<.001 || o->exposure>40) return false;
             o->preview=true;
+        } else if (!strcmp(key,"--depth")) {
+            o->camera.depth=arg;
+        } else if (!strcmp(key,"--focus-track")) {
+            o->camera.focus_track=arg;
+        } else if (!strcmp(key,"--depth-near-m") || !strcmp(key,"--depth-far-m")) {
+            double *m=!strcmp(key,"--depth-near-m") ? &o->camera.depth_near_m : &o->camera.depth_far_m;
+            if (!number(arg,m) || *m<.1 || *m>10000) return false;
         } else if (!strcmp(key,"--focus-m")) {
             if (!number(arg,&o->camera.focus_m) || o->camera.focus_m<.1 || o->camera.focus_m>10000) return false;
         } else if (!strcmp(key,"--f-number")) {
@@ -198,10 +315,18 @@ static bool parse(options *o,int argc,char **argv) {
         } else if (!strcmp(key,"--ccd-smear")) {
             if (!number(arg,&o->camera.smear) || o->camera.smear<0 || o->camera.smear>1) return false;
         } else if (!strcmp(key,"--source-height")) {
+            height_set=true;
             if (!integer(arg,576,&o->camera.source_height)) return false;
             o->sensor_controls=true;
         } else if (!strcmp(key,"--sensor-noise")) {
             if (!number(arg,&o->camera.sensor_noise) || o->camera.sensor_noise<0 || o->camera.sensor_noise>3) return false;
+            o->sensor_controls=true;
+        } else if (!strcmp(key,"--detail-h") || !strcmp(key,"--detail-v")) {
+            double *gain=!strcmp(key,"--detail-h") ? &o->camera.detail_h : &o->camera.detail_v;
+            if (!number(arg,gain) || *gain<0 || *gain>1) return false;
+            o->sensor_controls=true;
+        } else if (!strcmp(key,"--detail-radius")) {
+            if (!integer(arg,12,&o->camera.detail_radius) || !o->camera.detail_radius) return false;
             o->sensor_controls=true;
         } else if (!strcmp(key,"--drift")) {
             if (!number(arg,&o->camera.drift) || o->camera.drift<0 || o->camera.drift>3) return false;
@@ -239,6 +364,14 @@ static bool parse(options *o,int argc,char **argv) {
         } else return false;
     }
     camera_settings *cam=&o->camera;
+    if (cam->depth) {
+        if (o->scene!=SCENE_VIDEO || !cam->lens || cam->projected ||
+            (cam->focus_track && cam->focus_m) || (height_set && cam->source_height)) return false;
+        cam->source_height=0;
+        if (!cam->depth_near_m) cam->depth_near_m=.1;
+        if (!cam->depth_far_m) cam->depth_far_m=12;
+        if (cam->depth_near_m>=cam->depth_far_m) return false;
+    } else if (cam->focus_track || cam->depth_near_m || cam->depth_far_m) return false;
     if (o->raster && (!o->scene || o->preview)) return false;
     if (cam->projected && (!cam->linear || cam->focus_m)) return false;
     if ((cam->linear || cam->fps || o->frames) && o->scene!=SCENE_VIDEO) return false;
@@ -258,13 +391,16 @@ static bool parse(options *o,int argc,char **argv) {
     if (o->scene==SCENE_TAPE && ((o->vhs_save && !o->edit_count) || o->tape_seed_set ||
                                  o->vhs.custom_dropouts || o->vhs.scar.radius_mm)) return false;
     if ((o->vhs_save || o->scene==SCENE_TAPE) && !o->vhs.profile) o->vhs.profile=DG_VHS_SP;
+    if (o->mix_control && !o->mix_path) return false;
+    if (o->pll) o->flywheel=true;
     if ((o->preview || o->vhs.profile || o->flywheel) && !o->scene) return false;
     if (!o->vhs.profile && (o->vhs.instability>=0 || o->vhs.event_rate>=0)) return false;
     if (o->vhs.instability<0) o->vhs.instability=o->vhs.event_rate>=0 ? 1 : 0;
     if (o->vhs.event_rate<0) o->vhs.event_rate=o->vhs.instability ? 2.4 : 0;
     if (!o->vhs.instability && o->vhs.event_rate) return false;
     if (o->vhs.instability) o->flywheel=true;
-    if ((o->vhs.compensate || o->vhs.chroma_2h || o->tape_seed_set || o->vhs.custom_dropouts ||
+    if (o->vhs.truth && o->vhs.compensate) return false;
+    if ((o->strict_record || o->vhs.truth || o->vhs.compensate || o->vhs.chroma_2h || o->tape_seed_set || o->vhs.custom_dropouts ||
          o->tracking_set || o->vhs.scar.radius_mm) && !o->vhs.profile) return false;
     o->vhs.player_seed=o->seed;
     if (o->no_title && o->scene!=SCENE_50I && o->scene!=SCENE_25P) return false;
@@ -278,7 +414,7 @@ typedef struct {
     dg_pal_line *lines;
     size_t count,capacity,colors;
     scope capture;
-    bool fields,flywheel;
+    bool fields,flywheel,pll;
     double *playback;
     dg_vhs_trace *trace;
     size_t traces,trace_capacity;
@@ -311,18 +447,19 @@ static bool play(const options *o,const dg_vhs_tape *tape,size_t length,result *
         dg_vhs_replay(tape,res->playback,length,&o->vhs,trace_line,res);
 }
 
-static bool write_trace(const char *path,const result *res,bool comb) {
+static bool write_trace(const char *path,const result *res,bool comb,bool truth) {
     FILE *f=fopen(path,"w");
     if (!f) { perror(path); return false; }
     bool ok=fputs("sample,offset_samples,contact,switching,drop_first,drop_length,replaced",f)>=0;
     if (res->flywheel) ok=ok && fputs(",crease,slip,fade,sync_gain,burst_gain,burst_error_rad",f)>=0;
     ok=ok && fputs(",track,head_x_mm,head_y_mm,cross_um,overlap,scar_first,scar_length",f)>=0;
     ok=ok && fputs(",side_delta,side_overlap,main_rf,side_rf,mixed_rf,side_chroma",f)>=0;
+    if (truth) ok=ok && fputs(",slope,delay_c,y0,y0_end,y1,y1_end,c0,c0_end,c1,c1_end",f)>=0;
     if (comb) ok=ok && fputs(",chroma_in,chroma_out,comb_samples",f)>=0;
     ok=ok && fputc('\n',f)!=EOF;
     for (size_t i=0;ok && i<res->traces;++i) {
         const dg_vhs_trace *t=res->trace+i;
-        ok=fprintf(f,"%" PRIu64 ",%.6f,%.6f,%d,%u,%u,%u",t->start,t->offset,t->contact,
+        ok=fprintf(f,"%" PRIu64 ",%.*f,%.6f,%d,%u,%u,%u",t->start,truth ? 17 : 6,t->offset,t->contact,
                    t->switching,t->first,t->length,t->replaced)>=0;
         if (res->flywheel) ok=ok && fprintf(f,",%.6f,%.6f,%.6f,%.6f,%.6f,%.6f",t->crease,
             t->slip,t->fade,t->sync_gain,t->burst_gain,t->burst_error)>=0;
@@ -330,6 +467,13 @@ static bool write_trace(const char *path,const result *res,bool comb) {
             t->x_mm,t->y_mm,t->cross_um,t->overlap,t->scar_first,t->scar_length)>=0;
         ok=ok && fprintf(f,",%d,%.9f,%.9f,%.9f,%.9f,%.9f",t->side_delta,t->side_overlap,
             t->main_rf,t->side_rf,t->mixed_rf,t->side_chroma)>=0;
+        if (truth) {
+            ok=ok && fprintf(f,",%.17g,%.17g",t->slope,t->colour_delay)>=0;
+            for (int channel=0;channel<2;channel++) {
+                const dg_vhs_range *r=channel ? t->replaced_c : t->replaced_y;
+                for (int k=0;k<2;k++) ok=ok && fprintf(f,",%u,%u",r[k].first,r[k].end)>=0;
+            }
+        }
         if (comb) ok=ok && fprintf(f,",%.9f,%.9f,%u",t->chroma_in,t->chroma_out,t->comb_samples)>=0;
         ok=ok && fputc('\n',f)!=EOF;
     }
@@ -353,7 +497,25 @@ static bool collect(void *context,const dg_pal_line *line) {
     return true;
 }
 
+// Test generator on an aligned PAL-03 source. Blank only the indicated
+// transmitter slots. No fault information is passed to the receiver.
+static void omit_references(const options *o,double *tx,size_t start,size_t n,double rate) {
+    for (size_t i=0;i<n;++i) {
+        size_t time=start+i,source=(size_t)(time*rate);
+        unsigned h=source%DG_PAL_H,v=source%DG_PAL_FIELD;
+        bool broad=v<5*DG_PAL_H/2 && v%(DG_PAL_H/2)<655;
+        bool regular=v>=5*DG_PAL_H && v<DG_PAL_FIELD-5*DG_PAL_H/2;
+        if ((broad && time>=o->omit_v.begin && time<o->omit_v.end) ||
+            (regular && h<113 && time>=o->omit_h.begin && time<o->omit_h.end) ||
+            (regular && h>=134 && h<188 && time>=o->omit_burst.begin && time<o->omit_burst.end))
+            tx[i]=0;
+    }
+}
+
 static bool render(const options *o,const double *source,size_t length,result *res) {
+    dg_waveform a={source,length,1+o->tx_ppm*1e-6,0};
+    dg_waveform b={NULL,0,1+o->b_ppm*1e-6,o->b_offset_ms*(DG_PAL_RATE/1000)};
+    double *second=NULL;
     const double rs=o->loaded ? 37.5 : 0, r=o->sync_r, c=o->sync_c_pf*1e-12;
     double delay=ceil(DG_PAL_RATE*(r+rs)*c*log(2.0));
     if (!(delay>=1 && delay<=DG_PAL_MAX_LAG+1)) {
@@ -361,15 +523,26 @@ static bool render(const options *o,const double *source,size_t length,result *r
         return false;
     }
     unsigned lag=(unsigned)delay-1;
-    dg_graph *g=dg_graph_create(DG_PAL_RATE);
+    dg_graph *g=o->channel;
     dg_pal_receiver *rx=dg_pal_receiver_create(lag);
-    double *block=malloc(3*o->block*sizeof(*block));
+    double *block=malloc(4*o->block*sizeof(*block));
     bool ok=false;
-    if (!g || !rx || !block) goto done;
-    if (o->flywheel) dg_pal_receiver_flywheel(rx,true);
+    if (!rx || !block) goto done;
+    if (o->mix_path) {
+        camera_settings direct={.fps=25};
+        second=o->mix_rgb ? video625(o->mix_path,768,576,&direct,0,&b.count) :
+                            read_signal(o->mix_path,&b.count);
+        if (!second) { fputs("Cannot load mixer input B.\n",stderr); goto done; }
+        b.samples=second;
+    }
+    if (o->pll) {
+        double threshold=DG_PAL_RATE*(r+rs)*c*log(2.);
+        if (!dg_pal_receiver_pll(rx,o->rx_ppm,fmax(0,threshold-.5)) ||
+            !dg_pal_receiver_oscillators(rx,o->v_ppm,o->colour_ppm)) goto done;
+    } else if (o->flywheel) dg_pal_receiver_flywheel(rx,true);
 
-    dg_node echo=dg_delay(g,DG_INPUT,DG_PAL_RATE/1000000);
-    dg_node sum=dg_mix(g,DG_INPUT,1,echo,o->echo);
+    dg_node echo=dg_delay(g,o->wire,DG_PAL_RATE/1000000);
+    dg_node sum=dg_mix(g,o->wire,1,echo,o->echo);
     dg_node noise=dg_noise(g,o->seed,o->noise);
     dg_node channel=dg_mix(g,sum,1,noise,1);
     // An ideal buffer isolates this optional channel filter from the receiver.
@@ -387,7 +560,18 @@ static bool render(const options *o,const double *source,size_t length,result *r
     while (dg_graph_position(g)<length) {
         size_t start=(size_t)dg_graph_position(g);
         size_t n=length-start<o->block ? length-start : o->block;
-        if (!dg_render(g,source+start,n,taps,3)) goto done;
+        const double *input=source+start;
+        bool omit=o->omit_h.end || o->omit_v.end || o->omit_burst.end;
+        if (o->tx_ppm || omit || second) {
+            double *tx=block+3*o->block;
+            if (o->tx_ppm) {
+                for (size_t i=0;i<n;++i) tx[i]=dg_voltage_at(&a,start+i);
+            } else memcpy(tx,input,n*sizeof(double));
+            if (omit) omit_references(o,tx,start,n,a.rate);
+            if (second) dg_mix_block(tx,n,start,&b,o->points,o->point_count);
+            input=tx;
+        }
+        if (!dg_render(g,input,n,taps,3)) goto done;
         if (start<DG_PAL_H) {
             size_t bytes=(n<DG_PAL_H-start ? n : DG_PAL_H-start)*sizeof(double);
             memcpy(res->capture.channel+start,taps[0].samples,bytes);
@@ -398,19 +582,21 @@ static bool render(const options *o,const double *source,size_t length,result *r
     }
     ok=true;
 done:
+    free(second);
     free(block);
     dg_pal_receiver_destroy(rx);
-    dg_graph_destroy(g);
     return ok;
 }
 
-static bool write_lines(const char *path, const result *res) {
+static bool write_lines(const char *path,const result *res,const options *o) {
     static const char *const names[]={"no_burst","acquiring","color"};
     FILE *f=fopen(path,"w");
     if (!f) { perror(path); return false; }
     bool ok=fputs("sample,burst_V,burst_rad,pal_sign,state",f)>=0;
     if (res->fields) ok=ok && fputs(",field,origin,phase_rad,line,row",f)>=0;
     if (res->flywheel) ok=ok && fputs(",h_sync,v_sync,h_error,v_error,expansion,saturation",f)>=0;
+    if (res->pll) ok=ok && fputs(",h_locked,h_phase,h_period,v_locked,v_phase,v_period,c_sync,c_locked,c_phase,c_hz",f)>=0;
+    if (o->mix_path) ok=ok && fputs(",mix_b,a_edge,b_edge",f)>=0;
     ok=ok && fputc('\n',f)!=EOF;
     for (size_t i=0;ok && i<res->count;++i) {
         const dg_pal_line *l=&res->lines[i];
@@ -420,6 +606,16 @@ static bool write_lines(const char *path, const result *res) {
             l->origin,l->phase_rad,l->number,dg_pal625_row(l->number-1))>=0;
         if (res->flywheel) ok=ok && fprintf(f,",%d,%d,%.6f,%.6f,%.6f,%.6f",l->h_sync,
             l->v_sync,l->h_error,l->v_error,l->expansion,l->saturation)>=0;
+        if (res->pll) ok=ok && fprintf(f,",%d,%.6f,%.9f",l->h_locked,l->h_phase,l->h_period)>=0;
+        if (res->pll) ok=ok && fprintf(f,",%d,%.6f,%.6f,%d,%d,%.8f,%.5f",l->v_locked,
+            l->v_phase,l->v_period,l->c_sync,l->c_locked,l->c_phase,l->c_hz)>=0;
+        if (o->mix_path) {
+            // Offline comparison only. Neither phase is available to the PLL.
+            double ra=1+o->tx_ppm*1e-6,rb=1+o->b_ppm*1e-6;
+            double pa=remainder(l->start*ra,DG_PAL_H)/ra;
+            double pb=remainder(l->start*rb+o->b_offset_ms*(DG_PAL_RATE/1000),DG_PAL_H)/rb;
+            ok=ok && fprintf(f,",%.9f,%.6f,%.6f",dg_mix_balance(o->points,o->point_count,l->start),pa,pb)>=0;
+        }
         ok=ok && fputc('\n',f)!=EOF;
     }
     return fclose(f)==0 && ok;
@@ -433,22 +629,56 @@ static dg_pal_line *last_frame(const result *res) {
     for (size_t i=res->count;i>0;--i) {
         const dg_pal_line *l=res->lines+i-1;
         if (l->origin!=end->origin && !(end->field%2==0 && l->field+1==end->field &&
-                                        end->origin-l->origin==DG_PAL_FIELD)) break;
+                                          (res->pll ? end->origin-l->origin<2*DG_PAL_FIELD :
+                                                      end->origin-l->origin==DG_PAL_FIELD))) break;
         frame[dg_pal625_row(l->number-1)]=*l;
     }
     return frame;
 }
 
+// MinGW stat reports the same st_ino for unrelated files on one drive.
+#ifdef _WIN32
+typedef BY_HANDLE_FILE_INFORMATION file_id;
+static bool identify(const char *path,file_id *id) {
+    HANDLE f=CreateFileA(path,0,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                         NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
+    if (f==INVALID_HANDLE_VALUE) {
+        DWORD error=GetLastError();
+        errno=error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND ? ENOENT : EACCES;
+        return false;
+    }
+    bool ok=GetFileInformationByHandle(f,id);
+    CloseHandle(f);
+    if (!ok) errno=EIO;
+    return ok;
+}
+static bool same_file(file_id a,file_id b) {
+    return a.dwVolumeSerialNumber==b.dwVolumeSerialNumber &&
+           a.nFileIndexHigh==b.nFileIndexHigh && a.nFileIndexLow==b.nFileIndexLow;
+}
+#else
+typedef struct stat file_id;
+static bool identify(const char *path,file_id *id) { return stat(path,id)==0; }
+static bool same_file(file_id a,file_id b) {
+    return a.st_dev==b.st_dev && a.st_ino==b.st_ino;
+}
+#endif
+
 static bool save(const options *o,const double *source,size_t length,const result *res) {
-    if (mkdir(o->out,0777)!=0 && errno!=EEXIST) { perror(o->out); return false; }
+#ifdef _WIN32
+    int created=_mkdir(o->out);
+#else
+    int created=mkdir(o->out,0777);
+#endif
+    if (created!=0 && errno!=EEXIST) { perror(o->out); return false; }
     enum { IMAGE, LINES, SAMPLES, PLOT, SIGNAL, FIELDS, PLAYBACK, TRACE, FILE_COUNT };
     const char *files[FILE_COUNT]={"decoded.png","lines.csv","scope.csv","scope.svg","cvbs.f32","fields.png",
                                    "playback.f32","vhs.csv"};
     char paths[FILE_COUNT+DISPLAY_COUNT][4096];
-    struct stat input;
+    file_id input;
     const char *original=o->input ? o->input : o->image;
     bool generated=!o->input || o->scene==SCENE_VIDEO;
-    if (original && stat(original,&input)!=0) { perror(original); return false; }
+    if (original && !identify(original,&input)) { perror(original); return false; }
     int total=FILE_COUNT+(o->preview ? DISPLAY_COUNT : 0);
     for (int i=0;i<total;++i) {
         if (i==FILE_COUNT+CRT_VIDEO && !o->crt_video) continue;
@@ -457,16 +687,30 @@ static bool save(const options *o,const double *source,size_t length,const resul
         const char *name=i<FILE_COUNT ? files[i] : display_names[i-FILE_COUNT];
         int n=snprintf(paths[i],sizeof paths[i],"%s/%s",o->out,name);
         if (n<0 || (size_t)n>=sizeof paths[i]) return false;
-        struct stat dst;
-        if (!original || stat(paths[i],&dst)!=0) continue;
-        if (input.st_dev==dst.st_dev && input.st_ino==dst.st_ino) {
+        file_id dst;
+        if (!original && !o->mix_path) continue;
+        if (!identify(paths[i],&dst)) {
+            if (errno==ENOENT) continue;
+            perror(paths[i]);
+            return false;
+        }
+        if (original && same_file(input,dst)) {
             fprintf(stderr,"Output would overwrite input: %s\n",original);
             return false;
         }
+        const char *sidecars[]={o->camera.depth,o->camera.focus_track,o->mix_path};
+        for (size_t j=0;j<3;j++) {
+            file_id side;
+            if (sidecars[j] && (!identify(sidecars[j],&side) || same_file(side,dst))) {
+                fprintf(stderr,"Cannot overwrite auxiliary input: %s\n",sidecars[j]);
+                return false;
+            }
+        }
         for (size_t j=0;j<o->edit_count;++j) {
             const char *clip=o->edits[j].clip;
-            struct stat st;
-            if (clip && !stat(clip,&st) && st.st_dev==dst.st_dev && st.st_ino==dst.st_ino) {
+            file_id st;
+            if (clip && !identify(clip,&st)) { perror(clip); return false; }
+            if (clip && same_file(st,dst)) {
                 fprintf(stderr,"Output would overwrite VHS clip: %s\n",clip);
                 return false;
             }
@@ -484,26 +728,29 @@ static bool save(const options *o,const double *source,size_t length,const resul
     } else if (!write_png(paths[IMAGE],res->lines,res->count)) return false;
     const double *video=res->playback ? res->playback : source;
     if (res->playback && (!write_signal(paths[PLAYBACK],video,length) ||
-                          !write_trace(paths[TRACE],res,o->vhs.chroma_2h))) return false;
-    return write_lines(paths[LINES],res)
+                          !write_trace(paths[TRACE],res,o->vhs.chroma_2h,o->vhs.truth))) return false;
+    return write_lines(paths[LINES],res,o)
         && write_scope_csv(paths[SAMPLES],video,count,&res->capture)
         && write_scope_svg(paths[PLOT],video,count,&res->capture)
         && (!generated || write_signal(paths[SIGNAL],source,length));
 }
 
 int main(int argc,char **argv) {
-    options opts={.out="degraded-out",.vhs={.tape_seed=1,.instability=-1,.event_rate=-1},
+    options opts={.out="degraded-out",.b_ppm=90,.vhs={.tape_seed=1,.instability=-1,.event_rate=-1},
                   .camera={.device_seed=1,.source_height=DEMO_LINES},
                   .decay=1,.exposure=40,.block=257,.seed=1,.sync_r=620,.sync_c_pf=510};
     if (argc==2 && !strcmp(argv[1],"--help")) { usage(stdout); return 0; }
     opts.edits=calloc((size_t)argc,sizeof(*opts.edits));
-    if (!opts.edits) return 1;
-    if (!parse(&opts,argc,argv)) { free(opts.edits); usage(stderr); return 2; }
+    opts.points=calloc((size_t)argc+3,sizeof(*opts.points));
+    opts.channel=dg_graph_create(DG_PAL_RATE);
+    opts.wire=DG_INPUT;
+    int status=1;
+    if (!opts.edits || !opts.points || !opts.channel) goto cleanup;
+    if (!parse(&opts,argc,argv)) { usage(stderr); status=2; goto cleanup; }
     struct stat file;
     if (opts.vhs_save && stat(opts.vhs_save,&file)==0) {
         fprintf(stderr,"VHS image already exists: %s\n",opts.vhs_save);
-        free(opts.edits);
-        return 1;
+        goto cleanup;
     }
     size_t length=(opts.scene ? DG_PAL_CYCLE : DEMO_LINES)*DG_PAL_H;
     double *source=opts.scene==SCENE_TAPE ? NULL :
@@ -511,8 +758,7 @@ int main(int argc,char **argv) {
                     opts.input ? read_signal(opts.input,&length) :
                     opts.scene ? generate625(opts.scene,!opts.no_title,opts.image,&opts.camera) :
                     generate(opts.image,opts.drop_first,opts.drop_count);
-    result res={.fields=opts.scene!=SCENE_LINES,.flywheel=opts.flywheel};
-    int status=1;
+    result res={.fields=opts.scene!=SCENE_LINES,.flywheel=opts.flywheel,.pll=opts.pll};
     dg_vhs_tape *tape=NULL;
     if (opts.scene==SCENE_TAPE) {
         tape=dg_vhs_load(opts.input);
@@ -533,12 +779,25 @@ int main(int argc,char **argv) {
     } else if (opts.vhs.profile) {
         tape=dg_vhs_record(source,length,&opts.vhs);
         if (!tape) {
-            fputs("VHS needs an identifiable PAL-03 recording.\n",stderr);
+            fprintf(stderr,"VHS needs an identifiable PAL-03 recording. "
+                    "No tape created (%zu input samples).\n",length);
             goto done;
         }
         if (opts.scene==SCENE_REPLAY) {
             free(source);
             source=NULL;
+        }
+    }
+    if (tape) {
+        dg_vhs_coverage c=dg_vhs_inspect(tape);
+        fprintf(stderr,"VHS coverage: picture=%zu blanking=%zu bypass=%zu unknown=%zu total=%zu\n",
+                c.picture,c.blanking,c.bypass,c.unknown,length);
+        if (c.bypass || c.unknown) {
+            if (opts.strict_record) {
+                fputs("Incomplete VHS recording rejected in strict mode.\n",stderr);
+                goto done;
+            }
+            fputs("Incomplete VHS recording: copying uncovered samples for compatibility.\n",stderr);
         }
     }
     if (tape && !play(&opts,tape,length,&res)) {
@@ -548,6 +807,12 @@ int main(int argc,char **argv) {
     if (!opts.vhs_save) {
         dg_vhs_destroy(tape);
         tape=NULL;
+    }
+    if (opts.mix_path && !opts.point_count) {
+        opts.points[0]=(dg_mix_point){0,0};
+        opts.points[1]=(dg_mix_point){length/2,1};
+        opts.points[2]=(dg_mix_point){length,0};
+        opts.point_count=3;
     }
     if (!render(&opts,res.playback ? res.playback : source,length,&res))
         fputs("Render failed.\n",stderr);
@@ -563,11 +828,14 @@ int main(int argc,char **argv) {
         status=0;
     }
 done:
-    free(opts.edits);
     dg_vhs_destroy(tape);
     free(res.trace);
     free(res.playback);
     free(res.lines);
     free(source);
+cleanup:
+    free(opts.points);
+    dg_graph_destroy(opts.channel);
+    free(opts.edits);
     return status;
 }

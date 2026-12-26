@@ -14,6 +14,77 @@ python3 experiments/video-study/check.py build/study --plot build/study/title-sc
 
 Для проверки через CTest вместе с основным прототипом включите DG_BUILD_CLI и DG_REFERENCE_TESTS по [инструкции](../../docs/prototype.md), оставьте DG_VIDEO_STUDY включённым. В такой сборке добавляется тест video_study. Для независимой проверки основного прототипа нужна ещё Pillow.
 
+## OUTLAST
+
+[Разбор клипа](../../docs/research/visual/outlast.md). Для повторения нужны Python 3.10+, NumPy, Pillow, FFmpeg и локальная видеодорожка официальной публикации 1310 × 1080, 24 кадра/с, 3 144 кадра, BT.709, 8 бит. Номера сцен и область измерения полосы заданы для этой версии. Укажите новый каталог вывода. Галерея занимает около 100 МиБ.
+
+~~~sh
+python3 experiments/video-study/outlast.py build/outlast/outlast.mp4 degraded-out/outlast-study
+~~~
+
+Откройте `index.html` в каталоге вывода. В «Сетке» выберите «Шаг в два кадра», затем перейдите в «Финал» и сравните группы строк. В `frames.csv` пустые значения означают, что замер для этого кадра не проводился. Скрипт не требует сборки движка. Путь к FFmpeg можно передать через `--ffmpeg`.
+
+## Что меняют поля и декодер PAL
+
+[Результаты измерений](../../docs/research/visual/vhs-fields.md). Для теста полос нужны CLI, Python с NumPy и Pillow и [исходный PNG Harry Munday, 1112 × 624](https://commons.wikimedia.org/wiki/File:DdD-SMPTE-Colour-Bar-PAL-VHS-SP_-_2021.png). Сохраните его в `build/study/bars.png`. В примере переменная `EXE` указывает на собранный CLI. Работайте в новом каталоге, поскольку генератор и зонд не перезаписывают сигналы.
+
+```sh
+cc -std=c17 -O2 -Iinclude -Isrc experiments/video-study/pal_probe.c src/pal625.c -lm -o build/study/pal_probe
+for variant in full headroom; do
+  d=build/study/$variant
+  flag=
+  if [ "$variant" = headroom ]; then flag=--headroom; fi
+  python3 experiments/video-study/pal_bars.py "$d" --generate $flag
+  "$EXE" --pal03 video --input "$d/chart.rgb" --seed 72 --out "$d/pal"
+  for profile in sp worn; do
+    "$EXE" --pal03 video --input "$d/chart.rgb" --seed 72 --out "$d/$profile" --vhs "$profile" --tape-seed 702 --tracking-um 0 --chroma-2h --compensate --dropouts 0
+    build/study/pal_probe "$d/$profile/playback.f32" "$d/$profile/luma.f32"
+  done
+  python3 experiments/video-study/pal_bars.py "$d" --reference build/study/bars.png > "$d/result.json"
+done
+```
+
+Программа `pal_probe.c` читает внутреннее состояние приёмника непосредственно после декодирования строки. Для проверки она сохраняет пары из Y′ до матрицы и Y′, восстановленной из выданного RGB8, в единицах 0…255. Файл содержит float32 в порядке байт машины. Реализация PAL включена в единицу трансляции зонда, повторно линковать `pal.c` не нужно. Если пропустить компиляцию и запуск зонда, скрипт посчитает только видимые характеристики.
+
+Для проверки показа на одном и том же файле `take.rgb` нужны сплетённые поля, RGB24 768 × 576, верхнее поле первое. Получить их из стопки полей штатной программы можно так.
+
+```sh
+ffmpeg -n -i fields.png -vf "untile=1x$((2*frames)),weave=first_field=top,scale=768:576:flags=area" -fps_mode passthrough -pix_fmt rgb24 -f rawvideo take.rgb
+python3 experiments/video-study/fields.py take.rgb
+ffmpeg -n -f rawvideo -pixel_format rgb24 -video_size 768x576 -framerate 25 -i take.rgb -vf "format=yuv444p,bwdif=mode=send_field:parity=tff:deint=all,format=yuv420p" -an -c:v libx264 -crf 14 fields50.mp4
+```
+
+В первой строке задайте переменную оболочки `frames` числом полных кадров. В опыте с Токио потоковый декодер совмещал поля на лету с площадным усреднением по горизонтали. Режим `fields.py --pan take.rgb` предназначен только для калибровочного движения влево на первых 49 кадрах. Алгоритм сравнивает нижнее поле с верхним, интерполированным на его сетку, по средней абсолютной разности для сдвигов от −11 до +11 пикселей. Парабола по трём точкам уточняет положение минимума. На смене плана, движущейся толпе или повторяющемся узоре такая оценка не описывает движение камеры.
+
+## Карта глубины
+
+Для относительной обратной глубины используем [Video Depth Anything](https://github.com/DepthAnything/Video-Depth-Anything) и [веса Small](https://huggingface.co/depth-anything/Video-Depth-Anything-Small). Поместите репозиторий модели в `build/depth/VDA`, а файл `video_depth_anything_vits.pth` в `build/depth`. Нужны PyTorch, torchvision, NumPy, OpenCV, einops, easydict и tqdm. Модель нужна только на этапе подготовки карты.
+
+Пример для четырёх секунд одного плана при 25 кадрах/с и 768 × 576. Траектория переводит фокус от дальнего плана к ближнему с плавным началом и остановкой.
+
+```sh
+ffmpeg -n -i input.mp4 -an -vf fps=25:start_time=0,scale=768:576 -frames:v 100 -pix_fmt rgb24 -f rawvideo scene.rgb
+python3 experiments/video-study/depth.py scene.rgb scene.d16 --size 768 576 --fps 25 --input-size 210 --repo build/depth/VDA --weights build/depth/video_depth_anything_vits.pth
+python3 -c "import numpy as np; t=np.linspace(0,1,100); np.savetxt('focus.txt',1/(1/12+(10-1/12)*t*t*(3-2*t)))"
+python3 app/render.py scene.rgb focus.mp4 --input-size 768 576 --input-fps 25 --depth scene.d16 --focus-track focus.txt --f-number 2 --vhs off --screen direct --sound mute --detail-h .45 --detail-v .22
+```
+
+По умолчанию расчёт идёт на CPU. На совместимой видеокарте доступен `--device cuda`. Для монтажа передайте номера первых кадров следующих планов через `--cuts 108 152 ...`, считая с нуля. Скрипт обрабатывает каждый интервал отдельно в памяти. Для каждого интервала он берёт общий диапазон между 1-м и 99-м процентилями по пространственной выборке всех кадров и растягивает его на 0…65535. Белое ближе. При `--input-size 210` на кадре 4∶3 сеть получает 280 × 210. Сохранённая карта билинейно увеличена до размеров источника. Для повторной настройки объектива достаточно сохранить RGB, карту и [траекторию фокуса](../../docs/prototype.md#глубина-резкости-и-перевод-фокуса).
+
+## Мягкая маска контуров
+
+Для прогрессивного RGB24 можно получить отдельную карту границ. Пример для исходника 768 × 576 при 25 кадрах/с. Сохраняйте частоту и размеры своего видео на всех этапах.
+
+```sh
+ffmpeg -n -i input.mp4 -an -vf fps=25:start_time=0 -pix_fmt rgb24 -f rawvideo input.rgb
+python3 experiments/video-study/edges.py input.rgb mask.gray --size 768 576
+ffmpeg -n -f rawvideo -pixel_format gray -video_size 768x576 -framerate 25 -i mask.gray -c:v ffv1 mask.mkv
+```
+
+На каждом кадре считаем Y′ по весам 0,299, 0,587 и 0,114. Оператор Собеля 3 × 3 даёт две производные. Делим их на четыре, чтобы на прямой границе длина вектора совпадала с перепадом кодовых значений. При силе границы до `--floor 10` маска чёрная, от `--ceiling 100` белая. Между порогами шкала линейная. Выход содержит по одному байту на пиксель, без заголовка. Пороги постоянны для всего клипа.
+
+Маска показывает и надписи, и контуры предметов, и блики. По ней нельзя определить расстояние до предмета. Для анализа берите вход до PAL. На кадрах с чересстрочной развёрткой сначала разделите поля, иначе движение тоже даст сильные границы. [Контурная коррекция камеры](../../docs/prototype.md#контурная-коррекция-камеры) работает независимо от этой маски.
+
 ## Синтетические входы
 
 ```sh

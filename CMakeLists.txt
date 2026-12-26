@@ -19,7 +19,7 @@ elseif(DG_SANITIZE)
     message(FATAL_ERROR "DG_SANITIZE requires GCC or Clang")
 endif()
 
-add_library(degraded_core STATIC src/signal.c src/pal.c src/pal625.c src/display.c src/crt.c src/xy.c
+add_library(degraded_core STATIC src/signal.c src/pal.c src/pal625.c src/pal_pll.c src/display.c src/crt.c src/xy.c
     src/vhs.c src/vhs_record.c src/vhs_edit.c src/vhs_image.c
     src/tape.c src/head.c src/magnetic.c src/cassette.c src/audio.c src/scan.c src/copier.c src/nipkow.c)
 target_include_directories(degraded_core PUBLIC include)
@@ -137,14 +137,26 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/vhs_image.py $<TARGET_FILE:degraded>)
         add_test(NAME vhs_playback COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/vhs.py $<TARGET_FILE:degraded>)
+        add_test(NAME vhs_audit COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/vhs_audit.py $<TARGET_FILE:degraded>)
+        add_test(NAME pal_vhs_bench COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/experiments/pal-vhs/compare.py
+            $<TARGET_FILE:degraded> $<TARGET_FILE:degraded> --check)
         add_test(NAME video_input COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/video.py $<TARGET_FILE:degraded>)
         find_program(DG_FFMPEG ffmpeg)
         find_program(DG_FFPROBE ffprobe)
+        find_program(DG_MAGICK magick)
         if(DG_FFMPEG AND DG_FFPROBE)
             execute_process(COMMAND "${DG_FFMPEG}" -hide_banner -encoders
                 OUTPUT_VARIABLE encoders ERROR_QUIET)
             if(encoders MATCHES "libx264 ")
+                if(DG_MAGICK AND encoders MATCHES "libx264rgb ")
+                    add_test(NAME pal_presets COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/modules/pal/test.py $<TARGET_FILE:degraded>)
+                else()
+                    message(STATUS "pal_presets skipped: requires magick and libx264rgb")
+                endif()
                 if(encoders MATCHES " aac ")
                     add_test(NAME av_pipeline COMMAND ${Python3_EXECUTABLE}
                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/av.py $<TARGET_FILE:degraded>)

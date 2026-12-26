@@ -1,4 +1,5 @@
 #include "degraded/pal.h"
+#include "degraded/display.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -30,6 +31,53 @@ static bool check_line(void *context,const dg_pal_line *l) {
     return true;
 }
 
+typedef struct {
+    dg_pal_line active[288];
+    unsigned rows,blank_after;
+    uint8_t screen[DG_CRT_BYTES];
+} picture;
+
+static bool collect(void *context,const dg_pal_line *l) {
+    picture *p=context;
+    if (l->field && dg_pal625_row(l->number-1)>=0) {
+        CHECK(p->rows<288);
+        memcpy(&p->active[p->rows++],l,sizeof(*l));
+    } else if (p->rows) {
+        ++p->blank_after;
+        CHECK(l->expansion==0 && l->saturation==0);
+    }
+    return true;
+}
+
+static void receive(dg_pal_receiver *r,picture *p) {
+    p->rows=p->blank_after=0;
+    CHECK(dg_pal_decode(r,raw,raw,F+16*H,collect,p));
+    CHECK(p->rows==288 && p->blank_after);
+}
+
+static void test_reset(void) {
+    static picture a,b;
+    dg_pal_receiver *r=dg_pal_receiver_create(0),*fresh=dg_pal_receiver_create(0);
+    CHECK(r && fresh);
+    dg_pal_receiver_flywheel(r,true);
+    receive(r,&a);
+    CHECK(a.active[20].expansion!=0 && a.active[20].saturation>0);
+    dg_pal_receiver_flywheel(r,false);
+    receive(r,&a);
+    receive(fresh,&b);
+    CHECK(!memcmp(a.active,b.active,sizeof a.active));
+    CHECK(dg_crt_snapshot(a.active,288,F,.04,.001,a.screen));
+    CHECK(dg_crt_snapshot(b.active,288,F,.04,.001,b.screen));
+    CHECK(!memcmp(a.screen,b.screen,sizeof a.screen));
+    CHECK(dg_pal_receiver_pll(r,25,.25) && dg_pal_receiver_oscillators(r,50,-20));
+    receive(r,&a);
+    dg_pal_receiver_reset(r);
+    receive(r,&b);
+    CHECK(a.active[100].h_locked && !memcmp(a.active,b.active,sizeof a.active));
+    dg_pal_receiver_destroy(fresh);
+    dg_pal_receiver_destroy(r);
+}
+
 int main(void) {
     for (int i=0;i<DG_PAL_RGB;i++) white[i]=1;
     dg_pal_encoder *tx=dg_pal_encoder_create();
@@ -39,6 +87,11 @@ int main(void) {
     double repeat[H];
     dg_pal625_encode(tx,DG_PAL_CYCLE,NULL,repeat);
     CHECK(!memcmp(raw,repeat,sizeof repeat));
+    for (int i=0;i<DG_PAL_RGB;i++) white[i]=.65;
+    for (int i=0;i<313;i++) dg_pal625_encode(tx,i,white,raw+i*H);
+    test_reset();
+    for (int i=0;i<DG_PAL_RGB;i++) white[i]=1;
+    for (int i=0;i<313;i++) dg_pal625_encode(tx,i,white,raw+i*H);
     dg_pal_encoder_destroy(tx);
     for (int f=0;f<8;f++) {
         for (int k=-5;k<10;k++) {

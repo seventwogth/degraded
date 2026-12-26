@@ -22,6 +22,10 @@ typedef struct {
     int cols,rows;
 } projection;
 
+// Premultiplied linear RGB and aperture coverage. Row differences let a
+// source pixel illuminate a disc in O(radius) instead of O(area).
+typedef struct { double v[4]; } span;
+
 struct lens {
     projection core[3],veil;
     sample_point *x,*y;
@@ -30,6 +34,8 @@ struct lens {
     double lut[256],transmission[CCD_ROWS][CCD_COLS];
     double *source,*horizontal;
     double scattered[VEIL_H][VEIL_W];
+    double near_inv,far_inv,aperture;
+    span *layer,*composite;
 };
 
 // Primitive of the normal CDF. Differences integrate the PSF over the
@@ -105,6 +111,8 @@ void lens_destroy(lens *l) {
     free(l->y);
     free(l->source);
     free(l->horizontal);
+    free(l->layer);
+    free(l->composite);
     free(l);
 }
 
@@ -133,6 +141,21 @@ lens *lens_create(unsigned width,unsigned height,const camera_settings *s) {
     for (int i=0;i<256;++i) l->lut[i]=pow(i/255.,2.2);
 
     double focus=1000*s->focus_m, n=s->f_number;
+    if (s->depth) {
+        if (s->projected || s->source_height || !(s->depth_near_m>=.1 &&
+            s->depth_far_m>s->depth_near_m && s->depth_far_m<=10000 && n>=1)) goto fail;
+        l->near_inv=.001/s->depth_near_m;
+        l->far_inv=.001/s->depth_far_m;
+        l->aperture=focal/n;
+        size_t count=(size_t)width*height;
+        if (count>SIZE_MAX/sizeof(span)) goto fail;
+        l->layer=malloc(count*sizeof(span));
+        l->composite=malloc(count*sizeof(span));
+        if (!l->layer || !l->composite) goto fail;
+        // Keep framing and transmission fixed at the reference setting.
+        // Spatially varying defocus replaces the planar emitter's blur.
+        focus=object;
+    }
     // For an externally projected image the renderer has already traced
     // rays through the entrance pupil. Preserve its framing and visibility.
     double v=s->projected ? focal : 1/(1/focal-1/focus);
@@ -195,19 +218,27 @@ static double sample_veil(const lens *l,int x,int y) {
     return a*(1-(v-j))+b*(v-j);
 }
 
-bool lens_project(lens *l,const uint8_t *pixels,sensor_plane light) {
+static double read_light(const lens *l,const uint8_t *pixels,size_t i) {
+    if (!l->linear) return l->lut[pixels[i]];
+    const uint8_t *b=pixels+4*i;
+    uint32_t bits=b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;
+    float v;
+    memcpy(&v,&bits,sizeof(v));
+    return v;
+}
+
+static bool project(lens *l,const uint8_t *pixels,sensor_plane light) {
     for (int c=0;c<3;++c) {
         // Reuse the projection scratch plane until the source grid is ready.
         double *input=l->x ? l->horizontal : l->source;
         for (size_t i=0;i<(size_t)l->input_w*l->input_h;++i) {
-            if (l->linear) {
-                const uint8_t *b=pixels+4*(3*i+c);
-                uint32_t bits=b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;
-                float v;
-                memcpy(&v,&bits,sizeof(v));
-                if (!isfinite(v) || v<0) return false;
-                input[i]=v;
-            } else input[i]=l->x ? pixels[3*i+c] : l->lut[pixels[3*i+c]];
+            if (l->composite) input[i]=l->composite[i].v[c];
+            else if (l->x && !l->linear) input[i]=pixels[3*i+c];
+            else {
+                double value=read_light(l,pixels,3*i+c);
+                if (!isfinite(value) || value<0) return false;
+                input[i]=value;
+            }
         }
         // Match image_row in RGB code values. Linear sources keep their
         // original units, including highlights above reference white.
@@ -233,4 +264,90 @@ bool lens_project(lens *l,const uint8_t *pixels,sensor_plane light) {
         }
     }
     return true;
+}
+
+bool lens_project(lens *l,const uint8_t *pixels,sensor_plane light) {
+    return !l->composite && project(l,pixels,light);
+}
+
+// Each horizontal chord has constant weight. Blend adjacent discrete
+// radii to avoid popping when the focus crosses a pixel boundary.
+enum { MAX_RADIUS=64 };
+typedef struct { int half[MAX_RADIUS+1]; double area; } disc;
+
+static void spread(lens *l,const disc *d,int r,int x,int y,const span *source,double fraction) {
+    int w=(int)l->width,h=(int)l->height;
+    span energy;
+    for (int c=0;c<4;c++) energy.v[c]=source->v[c]*(fraction/d->area);
+    for (int j=-r;j<=r;j++) {
+        if (j < -y || j>=h-y) continue;
+        int dx=d->half[abs(j)];
+        span *row=l->layer+(size_t)(y+j)*w;
+        span *left=row+(x>dx ? x-dx : 0);
+        for (int c=0;c<4;c++) left->v[c]+=energy.v[c];
+        if (dx<w-x-1) {
+            span *right=row+x+dx+1;
+            for (int c=0;c<4;c++) right->v[c]-=energy.v[c];
+        }
+    }
+}
+
+bool lens_project_depth(lens *l,const uint8_t *pixels,const uint8_t *depth,
+                        double focus_m,sensor_plane light) {
+    if (!l->composite || !depth || !(focus_m>=.1 && focus_m<=10000)) return false;
+    double inv=.001/focus_m, v=1/(1/focal-inv);
+    double pitch=fmax(sensor_w/l->width,sensor_h/l->height);
+    double scale=.5*l->aperture*v/pitch;
+    int limit=(int)ceil(fmin(MAX_RADIUS,scale*fmax(fabs(l->near_inv-inv),fabs(l->far_inv-inv))));
+    disc kernel[MAX_RADIUS+1];
+    for (int r=0;r<=limit;r++) {
+        kernel[r].area=0;
+        for (int j=0;j<=r;j++) {
+            int dx=(int)sqrt(r*r-j*j);
+            kernel[r].half[j]=dx;
+            kernel[r].area+=(2*dx+1)*(j ? 2 : 1);
+        }
+    }
+    size_t count=(size_t)l->width*l->height;
+    memset(l->composite,0,count*sizeof(span));
+    // Composite four inverse-depth intervals from far to near. A sharp
+    // foreground covers defocused background light, including at silhouettes.
+    for (int band=0;band<4;band++) {
+        memset(l->layer,0,count*sizeof(span));
+        for (unsigned y=0;y<l->height;y++) for (unsigned x=0;x<l->width;x++) {
+            size_t i=(size_t)y*l->width+x;
+            int z=depth[2*i]+256*depth[2*i+1];
+            if (z/16384!=band) continue;
+            double diopter=l->far_inv+(l->near_inv-l->far_inv)*(z/65535.);
+            double radius=fmin(limit,scale*fabs(diopter-inv));
+            int r=(int)radius;
+            span energy={{0,0,0,1}};
+            for (int c=0;c<3;c++) {
+                double value=read_light(l,pixels,3*i+c);
+                if (!isfinite(value) || value<0) return false;
+                energy.v[c]=value;
+            }
+            spread(l,kernel+r,r,x,y,&energy,1-(radius-r));
+            if (radius>r) spread(l,kernel+r+1,r+1,x,y,&energy,radius-r);
+        }
+        for (unsigned y=0;y<l->height;y++) {
+            span sum={{0}};
+            for (unsigned x=0;x<l->width;x++) {
+                size_t i=(size_t)y*l->width+x;
+                for (int c=0;c<4;c++) sum.v[c]+=l->layer[i].v[c];
+                if (sum.v[3]<=1e-12) continue;
+                span *out=l->composite+i;
+                double alpha=fmin(1,sum.v[3]), norm=alpha/sum.v[3];
+                for (int c=0;c<4;c++) out->v[c]=sum.v[c]*norm+(1-alpha)*out->v[c];
+            }
+        }
+    }
+    // Only the visible surface is available. Renormalize incomplete coverage
+    // instead of inserting black at occlusions or along the image border.
+    for (size_t i=0;i<count;i++) {
+        span *p=l->composite+i;
+        if (!(p->v[3]>0)) return false;
+        for (int c=0;c<3;c++) p->v[c]=fmax(0,p->v[c]/p->v[3]);
+    }
+    return project(l,pixels,light);
 }

@@ -1,0 +1,52 @@
+name: Signal and media tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+        mode: [core, full]
+    env:
+      CC: ${{ matrix.cc }}
+      UBSAN_OPTIONS: halt_on_error=1
+      ASAN_OPTIONS: detect_leaks=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure sanitized core
+        if: matrix.mode == 'core'
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DDG_BUILD_CLI=OFF -DDG_SANITIZE=ON
+      - name: Configure reference tests and codecs
+        if: matrix.mode == 'full'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpng-dev ffmpeg python3-numpy python3-pil
+          # Ubuntu 24.04 ships ImageMagick 6. Use the Q16 build of IM7.
+          sudo apt-get install -y libjpeg-dev zlib1g-dev
+          curl -fsSL https://github.com/ImageMagick/ImageMagick/archive/refs/tags/7.1.2-18.tar.gz -o "$RUNNER_TEMP/magick.tar.gz"
+          echo "2db8a1f9bac19831c76574e4fd514ecb80a71a49911ee5dc8c1f3fb6d9d550df  $RUNNER_TEMP/magick.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/magick.tar.gz" -C "$RUNNER_TEMP"
+          (
+            cd "$RUNNER_TEMP/ImageMagick-7.1.2-18"
+            ./configure --prefix="$RUNNER_TEMP/im" --with-quantum-depth=16 --disable-hdri --without-perl --disable-openmp --disable-shared
+            make -j 3
+            make install
+          )
+          export PATH="$RUNNER_TEMP/im/bin:$PATH"
+          echo "$RUNNER_TEMP/im/bin" >> "$GITHUB_PATH"
+          magick -version
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3 -DDG_REFERENCE_TESTS=ON -DDG_VIDEO_STUDY=ON
+      - run: cmake --build build --parallel 3
+      - name: Require the complete test inventory
+        run: /usr/bin/python3 tests/inventory.py ${{ matrix.mode }} build
+      - run: ctest --test-dir build --output-on-failure --parallel 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.cc }}-${{ matrix.mode }}
+          path: |
+            build/inventory.json
+            build/Testing/Temporary/*.log

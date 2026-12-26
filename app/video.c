@@ -10,6 +10,10 @@
 enum { ROWS=CCD_ROWS, SITES=CCD_COLS, FRAME=625*DG_PAL_H };
 
 typedef struct {
+    double rgb[DG_PAL_RGB],luma[DG_PAL_WIDTH];
+} detail_line;
+
+typedef struct {
     double linear[256],exposure;
     sensor_plane charge;
     double halo[ROWS][SITES],column[SITES];
@@ -18,6 +22,7 @@ typedef struct {
     const camera_settings *settings;
     uint32_t noise_state,drift_state;
     double brightness,warmth,gain[3],bias[SITES],line_bias;
+    detail_line lines[3];
 } camera;
 
 // Independent clocks for manufacturing variation, field drift and readout.
@@ -150,7 +155,7 @@ static void readout(camera *cam,const camera_settings *s) {
     cam->exposure*=pow(target/cam->exposure,1-exp(-(cam->optics ? .02 : .04)/tau));
 }
 
-static void scan(camera *cam,int y,double *rgb) {
+static void scan_raw(camera *cam,int y,double *rgb) {
     double row[3*SITES];
     if (y<2) field_gain(cam);
     double noise=cam->settings->sensor_noise;
@@ -195,6 +200,54 @@ static void scan(camera *cam,int y,double *rgb) {
     }
 }
 
+static void read_detail(camera *cam,int y) {
+    detail_line *line=&cam->lines[y/2%3];
+    scan_raw(cam,y,line->rgb);
+    for (int x=0;x<DG_PAL_WIDTH;++x) {
+        const double *p=line->rgb+3*x;
+        line->luma[x]=.299*p[0]+.587*p[1]+.114*p[2];
+    }
+}
+
+// Soft coring on each axis keeps low-level read noise out of the detail path.
+static double core(double d) {
+    const double threshold=.012;
+    return d>threshold ? d-threshold : d < -threshold ? d+threshold : 0;
+}
+
+// Scan in field order. Look ahead by one line of the SAME exposure, never
+// across a field boundary. Each row draws sensor noise exactly once.
+static void scan(camera *cam,int y,double *rgb) {
+    const camera_settings *s=cam->settings;
+    if (!s->detail_h && !s->detail_v) {
+        scan_raw(cam,y,rgb);
+        return;
+    }
+    int i=y/2%3;
+    if (y<2) read_detail(cam,y);
+    if (y+2<ROWS) read_detail(cam,y+2);
+    const detail_line *line=&cam->lines[i];
+    const double *mid=line->luma;
+    const double *up=y<2 ? mid : cam->lines[(i+2)%3].luma;
+    const double *down=y+2>=ROWS ? mid : cam->lines[(i+1)%3].luma;
+    int r=s->detail_radius ? (int)s->detail_radius : 5;
+    for (int x=0;x<DG_PAL_WIDTH;++x) {
+        int a=x<r ? 0 : x-r, b=x+r<DG_PAL_WIDTH ? x+r : DG_PAL_WIDTH-1;
+        double h=mid[x]-.5*(mid[a]+mid[b]);
+        double v=mid[x]-.5*(up[x]+down[x]);
+        double d=s->detail_h*core(h)+s->detail_v*core(v);
+        // Limit both lobes. A common R'G'B' offset preserves U and V.
+        const double *p=line->rgb+3*x;
+        double lo=-.12,hi=.12;
+        for (int c=0;c<3;++c) {
+            if (-p[c]>lo) lo=-p[c];
+            if (1-p[c]<hi) hi=1-p[c];
+        }
+        d=d<lo ? lo : d>hi ? hi : d;
+        for (int c=0;c<3;++c) rgb[3*x+c]=p[c]+d;
+    }
+}
+
 static void accumulate(camera *cam,double weight) {
     for (int y=0;y<ROWS;++y) for (int x=0;x<SITES;++x)
         for (int c=0;c<3;++c) cam->charge[y][x][c]+=weight*(*cam->light)[y][x][c];
@@ -222,7 +275,47 @@ typedef struct {
     size_t bytes;
     uint8_t *pixels;
     uintmax_t next,count;
+    FILE *depth_file,*track;
+    uint8_t *depth;
+    size_t depth_bytes;
 } sequence;
+
+static void close_sequence(sequence *seq) {
+    if (seq->file) fclose(seq->file);
+    if (seq->depth_file) fclose(seq->depth_file);
+    if (seq->track) fclose(seq->track);
+    free(seq->pixels);
+    free(seq->depth);
+}
+
+static bool sequence_length(FILE *f,size_t stride,uintmax_t *count) {
+#ifdef _WIN32
+    if (_fseeki64(f,0,SEEK_END)) return false;
+    int64_t bytes=_ftelli64(f);
+#else
+    if (fseek(f,0,SEEK_END)) return false;
+    long bytes=ftell(f);
+#endif
+    if (bytes<=0 || (uintmax_t)bytes%stride || fseek(f,0,SEEK_SET)) return false;
+    *count=(uintmax_t)bytes/stride;
+    return true;
+}
+
+static bool open_depth(sequence *seq,const camera_settings *s) {
+    uintmax_t count;
+    seq->depth_file=fopen(s->depth,"rb");
+    if (!seq->depth_file || !sequence_length(seq->depth_file,seq->depth_bytes,&count) ||
+        count!=seq->count) {
+        fprintf(stderr,"%s: expected one uint16 depth plane per input frame\n",s->depth);
+        return false;
+    }
+    if (s->focus_track) {
+        seq->track=fopen(s->focus_track,"r");
+        if (!seq->track) { perror(s->focus_track); return false; }
+    }
+    seq->depth=malloc(seq->depth_bytes);
+    return seq->depth!=NULL;
+}
 
 // A frame emits constant radiance until the next one. Project it only
 // once even if two shutter windows overlap the same source interval.
@@ -238,11 +331,21 @@ static bool field_exposure(camera *cam,sequence *seq,size_t field,const camera_s
     } else memset(cam->charge,0,sizeof(cam->charge));
     for (uintmax_t i=(uintmax_t)start;i<seq->count && i<end;++i) {
         if (i>=seq->next) {
+            double focus=s->focus_m;
             while (seq->next<=i) {
                 if (fread(seq->pixels,1,seq->bytes,seq->file)!=seq->bytes) return false;
+                if (seq->depth && fread(seq->depth,seq->depth_bytes,1,seq->depth_file)!=1) return false;
+                if (seq->track && (fscanf(seq->track,"%lf",&focus)!=1 ||
+                                   !(focus>=.1 && focus<=10000))) {
+                    fprintf(stderr,"Invalid focus at input frame %ju\n",seq->next);
+                    return false;
+                }
                 ++seq->next;
             }
-            if (!lens_project(cam->optics,seq->pixels,*cam->light)) {
+            bool ok=seq->depth ?
+                lens_project_depth(cam->optics,seq->pixels,seq->depth,focus,*cam->light) :
+                lens_project(cam->optics,seq->pixels,*cam->light);
+            if (!ok) {
                 fputs("Invalid scene radiance: expected finite, nonnegative RGB samples.\n",stderr);
                 return false;
             }
@@ -260,14 +363,11 @@ double *video625(const char *path,unsigned width,unsigned height,const camera_se
     if (!width || !height || height>SIZE_MAX/stride/width) return NULL;
     sequence seq={.bytes=stride*width*height,.file=fopen(path,"rb")};
     if (!seq.file) { perror(path); return NULL; }
-    long bytes;
-    if (fseek(seq.file,0,SEEK_END) || (bytes=ftell(seq.file))<=0 || (uintmax_t)bytes%seq.bytes ||
-        fseek(seq.file,0,SEEK_SET)) {
+    if (!sequence_length(seq.file,seq.bytes,&seq.count)) {
         fprintf(stderr,"%s: expected whole %ux%u %s frames\n",path,width,height,s->linear ? "RGB float32" : "RGB24");
         fclose(seq.file);
         return NULL;
     }
-    seq.count=(uintmax_t)bytes/seq.bytes;
     double frames=floor(seq.count*25./s->fps+1e-9);
     if (max_frames && frames>max_frames) frames=max_frames;
     if (frames<1 || frames>SIZE_MAX/FRAME/sizeof(double)) {
@@ -276,6 +376,8 @@ double *video625(const char *path,unsigned width,unsigned height,const camera_se
         return NULL;
     }
     *length=(size_t)frames*FRAME;
+    seq.depth_bytes=(size_t)width*height*2;
+    if (s->depth && !open_depth(&seq,s)) { close_sequence(&seq); return NULL; }
     dg_pal_encoder *enc=dg_pal_encoder_create();
     camera *cam=s->camcorder ? camera_create(width,height,s) : NULL;
     seq.pixels=malloc(seq.bytes);
@@ -307,9 +409,8 @@ error:
     free(signal);
     signal=NULL;
 done:
-    free(seq.pixels);
     camera_destroy(cam);
     dg_pal_encoder_destroy(enc);
-    fclose(seq.file);
+    close_sequence(&seq);
     return signal;
 }

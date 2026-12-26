@@ -63,6 +63,27 @@ static void test_feedback(void) {
     dg_graph_destroy(g);
 }
 
+static void test_switch(void) {
+    dg_graph *g=dg_graph_create(100);
+    dg_node tone=dg_sine(g,7,1);
+    dg_node cut=dg_switch(g,tone,DG_INPUT,3,5);
+    double x[12],y[12];
+    dg_probe p[]={{tone,x},{cut,y}};
+    CHECK(dg_render(g,NULL,12,p,2));
+    for (int i=0;i<12;i++) {
+        CHECK(fabs(x[i]-sin(2*acos(-1.)*7*i/100))<1e-14);
+        CHECK(y[i]==(i>=3 && i<8 ? 0 : x[i]));
+    }
+    CHECK(dg_switch(g,tone,DG_INPUT,0,1)==DG_INVALID);
+    dg_graph_reset(g);
+    for (int i=0;i<12;i++) {
+        double v;
+        CHECK(dg_render(g,NULL,1,&(dg_probe){cut,&v},1));
+        CHECK(v==y[i]);
+    }
+    dg_graph_destroy(g);
+}
+
 static void test_blocks(void) {
     enum { N=1031 };
     dg_graph *g=dg_graph_create(44100);
@@ -92,11 +113,32 @@ static void test_blocks(void) {
     dg_graph_destroy(g);
 }
 
+static void test_video_mix(void) {
+    const double voltage[]={0,1,2,3,4,5,6,7};
+    dg_waveform b={voltage,8,1.25,-1};
+    CHECK(dg_voltage_at(&b,0)==0 && dg_voltage_at(&b,8)==0);
+    CHECK(dg_voltage_at(&b,2)==1.5 && dg_voltage_at(&b,4)==4);
+    const dg_mix_point curve[]={{1,0},{3,1},{7,.5}};
+    double one[9],split[9];
+    for (size_t i=0;i<9;++i) one[i]=split[i]=.25;
+    dg_mix_block(one,9,0,&b,curve,3);
+    dg_mix_block(split,3,0,&b,curve,3);
+    dg_mix_block(split+3,6,3,&b,curve,3);
+    CHECK(!memcmp(one,split,sizeof one));
+    CHECK(one[0]==.25 && one[2]==.875 && one[3]==2.75);
+    CHECK(one[4]==.875*4+.125*.25 && one[8]==.125);
+    CHECK(dg_mix_balance(curve+2,1,0)==.5);
+}
+
 static void test_errors(void) {
     CHECK(!dg_graph_create(0));
     dg_graph *g=dg_graph_create(1);
     CHECK(dg_sine(g,0.5,1)==DG_INVALID);
     CHECK(dg_noise(g,0,-1)==DG_INVALID);
+    CHECK(dg_switch(g,DG_INVALID,DG_INPUT,1,1)==DG_INVALID);
+    CHECK(dg_switch(g,DG_INPUT,DG_INVALID,1,1)==DG_INVALID);
+    CHECK(dg_switch(g,DG_INPUT,DG_INPUT,0,0)==DG_INVALID);
+    CHECK(dg_switch(g,DG_INPUT,DG_INPUT,UINT64_MAX,1)==DG_INVALID);
     CHECK(dg_mix(g,1,1,DG_INPUT,1)==DG_INVALID);
     CHECK(dg_delay(g,DG_INPUT,SIZE_MAX)==DG_INVALID);
     CHECK(dg_delay(g,DG_INPUT,0)==DG_INVALID);
@@ -118,11 +160,38 @@ static void test_errors(void) {
     dg_graph_destroy(g);
 }
 
+static void test_strict(void) {
+    for (int unstable=0;unstable<=1;unstable++) {
+        dg_graph *g=dg_graph_create(24);
+        dg_node delay=dg_delay(g,DG_INPUT,1);
+        dg_node sum=dg_mix(g,DG_INPUT,1,delay,unstable ? 2 : .5);
+        CHECK(dg_delay_connect(g,delay,sum));
+        double x[1026]={1},out[1026]={0};
+        dg_fault f;
+        dg_probe p={sum,out};
+        CHECK(dg_render_strict(g,x,31,NULL,0,&f));
+        p.samples=out+31;
+        CHECK(dg_render_strict(g,NULL,995,&p,1,&f)==!unstable);
+        if (unstable) {
+            CHECK(f.node==sum && f.sample==1024 && dg_graph_position(g)==1024);
+            CHECK(out[1023]==0x1p1023 && out[1024]==0);
+            CHECK(!dg_render(g,NULL,1,NULL,0));
+        } else CHECK(out[31]==0x1p-31 && f.node==DG_INVALID);
+        dg_graph_reset(g);
+        CHECK(dg_render_strict(g,x,1026,NULL,0,&f)==!unstable);
+        if (unstable) CHECK(f.node==sum && f.sample==1024);
+        dg_graph_destroy(g);
+    }
+}
+
 int main(void) {
+    test_strict();
     test_rc();
     test_sine();
     test_feedback();
+    test_switch();
     test_blocks();
+    test_video_mix();
     test_errors();
     puts("signal tests passed");
     return 0;

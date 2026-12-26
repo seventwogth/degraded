@@ -65,6 +65,153 @@ def read(out, name='decoded'):
         return np.array(image)
 
 
+def check_patch(root):
+    def receive(name, *args):
+        out = run(root, name, 'replay', '--input', root/'50i/cvbs.f32', *args)
+        with (out/'lines.csv').open() as stream:
+            rows = list(csv.DictReader(stream))
+        assert len(rows) == 8*288
+        return rows
+
+    # 55..75 ms straddles the fourth field's vertical sync group.
+    cut = ['--cvbs', 'cut', '55', '20']
+    rows = receive('cut', *cut)
+    assert all(r['v_sync'] == ('0' if r['field'] == '4' else '1') for r in rows)
+    assert all(r['h_sync'] == '0' and r['state'] == 'no_burst'
+               for r in rows if 56*24000 < int(r['sample']) < 74*24000)
+    i = next(i for i,r in enumerate(rows) if int(r['sample']) >= 75*24000)
+    assert rows[i]['h_sync'] == '1' and rows[i]['state'] == 'acquiring'
+    assert rows[i+1]['state'] == 'color'
+    assert 0 < float(rows[i+1]['saturation']) < float(rows[i+40]['saturation']) < 1
+
+    # Reversing two stages changes the voltage seen in the burst window.
+    sine = ['--cvbs', 'sine', '4435000', '.055']
+    window = ['--cvbs', 'window', '40', '60']
+    before = receive('before', *sine, *cut, *window)
+    after = receive('after', *cut, *sine, *window)
+    assert before[:576] == after[:576] == rows[:576]
+    assert all(float(r['burst_V']) == 0 for r in before[864:1050])
+    assert all(abs(float(r['burst_V'])-.055) < .0001 for r in after[864:1050])
+    assert before[-1]['v_sync'] == after[-1]['v_sync'] == '1'
+
+    patch = ['--cvbs', 'feedback', '64.5', '.29', '--cvbs', 'noise', '.006', '72', *window]
+    assert receive('loop', *patch) == receive('blocks', *patch, '--block', '701')
+    assert (root/'loop/fields.png').read_bytes() == (root/'blocks/fields.png').read_bytes()
+
+
+def check_pll(root):
+    def receive(name, *args, source=None):
+        out = run(root, name, 'replay', '--input', source or root/'50i/cvbs.f32', '--pll', *args)
+        with (out/'lines.csv').open() as stream:
+            return list(csv.DictReader(stream))
+
+    zero = receive('pll-zero')
+    assert len(zero) == 8*288
+    assert all(r['h_locked'] == r['v_sync'] == '1' and int(r['sample']) % H == 0 for r in zero)
+    assert [int(r['field']) for r in zero[::288]] == list(range(1,9))
+
+    args = ['--tx-ppm', '-130', '--rx-ppm', '240', '--cvbs', 'unsync', '40', '54']
+    rows = receive('pll-loss', *args)
+    assert rows == receive('pll-blocks', *args, '--block', '997')
+    assert (root/'pll-loss/fields.png').read_bytes() == (root/'pll-blocks/fields.png').read_bytes()
+    assert len(rows) == len(zero)
+    assert all(r['h_locked'] == r['v_sync'] == '0' for r in rows[600:1152])
+    # During free run the waveform still contains the picture.
+    assert read(root/'pll-loss', 'fields')[700:1080].std() > 20
+    free = H/1.000240
+    # The stored correction decays exponentially, including blanking lines.
+    residual = [float(rows[i]['h_period'])-free for i in (700,1120,1300)]
+    assert 0 < residual[2] < residual[1] < residual[0] and residual[2] < 1e-5
+    returning = next(i for i,r in enumerate(rows) if int(r['sample']) >= 94*24000 and r['h_sync']=='1')
+    assert abs(float(rows[returning]['h_phase'])) > 250
+    locked = next(i for i in range(returning,len(rows)) if rows[i]['h_locked']=='1')
+    assert 50 < locked-returning < 270
+    assert all(r['h_locked'] == r['v_sync'] == '1' for r in rows[-576:])
+
+    # Check accumulated time and frequency with both signs of clock error.
+    fast = receive('pll-fast', '--tx-ppm', '500', '--rx-ppm', '-125')
+    for data,rate in ((rows,.999870), (fast,1.000500)):
+        last = data[-288:]
+        period = np.mean([float(r['h_period']) for r in last])
+        assert abs(period-H/rate) < .0002
+        assert abs(int(last[0]['origin'])-7*F/rate) <= 1
+        assert max(abs(float(r['h_phase'])) for r in last) < .1
+        assert sum(r['state']=='color' for r in last) >= 286
+
+    # A phase step in an external capture, with no timing hints to the receiver.
+    x = np.fromfile(root/'50i/cvbs.f32', dtype='<f4')
+    shifted = root/'shifted.f32'
+    offset = 1733
+    np.concatenate((x[offset:3*F], np.zeros(170, dtype='<f4'), x[3*F:])).tofile(shifted)
+    step = receive('pll-step', source=shifted)
+    assert int(step[0]['field']) == 2
+    assert max(float(r['h_phase']) for r in step) > 65
+    assert int(step[-1]['origin']) == 7*F+170-offset
+    assert step[-1]['h_locked'] == '1'
+
+    # Remove each reference on the transmitter side, spanning one V group.
+    # Hold the other two oscillators to their own measurements.
+    def locked(group, key):
+        return all(r[key+'_locked']=='1' for r in group)
+
+    assert locked(zero[576:], 'v') and locked(zero[576:], 'c')
+    for ref, key, other in [('burst','c','hv'), ('v','v','hc'), ('h','h','vc')]:
+        name = 'loss-'+key
+        data = receive(name, '--omit-'+ref, '70', '35', '--v-ppm', '350',
+                       '--rx-ppm', '3', '--colour-ppm', '40')
+        lost = data[4*288:5*288]
+        assert all(r[key+'_locked']=='0' for r in lost)
+        assert all(locked(lost,k) for k in other)
+        if key == 'v':
+            assert all(r['v_sync']=='0' for r in lost)
+            assert abs(float(data[5*288-1]['v_error'])) > .1
+            assert data[6*288]['v_sync']=='1' and data[6*288]['v_locked']=='0'
+        elif key == 'c':
+            rgb = read(root/name, 'fields')
+            assert np.all(np.ptp(rgb[4*288:5*288],axis=2)==0)
+            assert np.any(rgb[-288:,:,0]!=rgb[-288:,:,2])
+            assert abs(float(lost[-1]['c_hz'])-4433618.75*1.00004) < 2
+            assert abs(float(data[-1]['c_hz'])-4433618.75) < 1
+        else:
+            assert all(r['h_sync']=='0' for r in lost)
+        if key != 'v':
+            assert locked(data[-288:],key)
+
+    # Initial colour acquisition must not be a prerequisite for luma.
+    mono = receive('cold-mono','--omit-burst','0','160')
+    assert len(mono)==8*288 and locked(mono[-288:], 'v')
+    assert all(r['c_locked']=='0' for r in mono)
+    assert read(root/'cold-mono','fields').std() > 20
+
+
+def check_mixer(root):
+    a,b = root/'50i/cvbs.f32',root/'zero/cvbs.f32'
+    args = ['--input',a,'--mix-b',b,'--tx-ppm','-65','--b-ppm','85','--b-offset-ms','0.019',
+            '--mix-point','30','0','--mix-point','45','1','--mix-point','95','1',
+            '--mix-point','110','0']
+    first = run(root,'mix','replay',*args)
+    again = run(root,'mix-alt','replay',*args,'--block','1319')
+    for name in ['fields.png','lines.csv']:
+        assert (first/name).read_bytes()==(again/name).read_bytes()
+    with (first/'lines.csv').open() as f:
+        rows = list(csv.DictReader(f))
+    for start,stop,src in [(18,28,'a'),(70,92,'b'),(135,155,'a')]:
+        group = [r for r in rows if start*24000 < int(r['sample']) < stop*24000]
+        assert len(group)>100 and all(r['h_locked']=='1' for r in group)
+        assert max(abs(float(r[src+'_edge'])) for r in group)<1
+        assert all(float(r['mix_b'])==int(src=='b') for r in group)
+    assert any(.4<float(r['mix_b'])<.6 for r in rows)
+    # Both sync and burst voltages must take part in the sum.
+    blend = run(root,'mix-scope','replay','--input',a,'--mix-b',b,'--b-ppm','0',
+                '--b-offset-ms','0.01','--mix-point','0','.2','--mix-point','1','0')
+    scope = np.genfromtxt(blend/'scope.csv',delimiter=',',names=True)
+    gain = .2*(1-np.arange(H)/24000)
+    expected = (1-gain)*np.fromfile(a,'<f4',H)+gain*np.fromfile(b,'<f4',H+240)[240:]
+    np.testing.assert_allclose(scope['channel_V'],expected,rtol=0,atol=1e-9)
+    for extra in [['--mix-point','1','1.1'],['--mix-point','0','1','--mix-point','0','0']]:
+        assert subprocess.run([exe,'--pal03','black','--mix-b',b,*extra],stderr=subprocess.DEVNULL).returncode==2
+
+
 def check(root):
     expected = black()
     b = run(root, 'zero', 'black')
@@ -114,6 +261,9 @@ def check(root):
     assert len(glyphs) == 36 and all(len(line) == 96 for line in glyphs)
     different = (outputs[0]!=outputs[1]).reshape(8,F)
     assert not different[::2].any() and different[1::2].any(axis=1).all()
+    check_patch(root)
+    check_pll(root)
+    check_mixer(root)
     clean = run(root, 'no-title', '50i', '--no-title')
     changed = np.fromfile(clean/'cvbs.f32', dtype='<f4') != outputs[0]
     assert changed.any() and not changed[~active].any()

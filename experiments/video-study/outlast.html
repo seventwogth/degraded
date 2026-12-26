@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OUTLAST · Покадровый разбор</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101414;color:#eef2ea;font:16px/1.45 system-ui,sans-serif}
+main{max-width:1120px;margin:auto;padding:24px}header,.row,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{justify-content:space-between}h1{font-size:clamp(24px,4vw,42px);letter-spacing:-.04em;margin:0}a,b,strong,#time{color:#b8f9ac}
+small,figcaption,footer{color:#a8b5b1;font-size:14px}button,input,select{color:inherit;background:#202929;border:1px solid #41514d;padding:7px 10px;border-radius:5px;font:inherit;cursor:pointer}
+button:hover,button[aria-current=true]{background:#b8f9ac;color:#102115}
+nav{margin:18px 0 12px}figure{margin:0}canvas{display:block;width:100%}#plot{cursor:crosshair;height:85px}
+#grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:16px 0}
+figcaption{text-align:center;padding-top:4px}#grid canvas{border:1px solid #313b37;background:#050706}
+#time,input,#stats{font-variant-numeric:tabular-nums}#time{margin-right:auto}input{width:94px}
+#stats{display:flex;gap:8px 24px;flex-wrap:wrap;padding:12px 0;border-block:1px solid #33413b}
+#note{max-width:88ch;min-height:3em}footer{margin-top:16px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #b8f9ac}
+@media(max-width:680px){main{padding:12px}#grid{grid-template-columns:1fr 1fr}figure:first-child{grid-column:span 2}#time{width:100%}}
+</style>
+<main>
+<header><h1>OUTLAST <small> / Ghost Mountain</small></h1><a href="frames.csv">Измерения CSV ↓</a></header>
+<small>DEGRADED &nbsp; / &nbsp; 1310 × 1080 &nbsp; / &nbsp; 24 кадра/с &nbsp; / &nbsp; 3 144 кадра</small>
+<nav id="marks" aria-label="Эпизоды"></nav>
+<div class="row">
+<strong id="time"></strong>
+<button id="back" aria-label="Предыдущий кадр">←</button>
+<input type="number" min="0" max="3143" aria-label="Номер кадра" id="num">
+<button id="next" aria-label="Следующий кадр">→</button>
+<select id="mode" aria-label="Режим сравнения"><option>Соседние кадры</option><option>Чётные и нечётные строки</option><option>Шаг в два кадра</option></select>
+</div>
+<div id="grid"></div>
+<div id="stats"></div>
+<p id="note"></p>
+<canvas id="plot" width="2100" height="170" aria-label="Переход по времени"></canvas>
+<small>0:00 &nbsp; · &nbsp; <b>Средняя яркость</b> &nbsp; / &nbsp; <span style="color:#ffa674">Разница строк по модулю</span> &nbsp; · &nbsp; 2:11</small>
+<footer>Выберите место на графике или листайте стрелками. Shift + стрелка перемещает на секунду. Вручную кадры можно менять по одному. В клипе есть резкие вспышки. Автовоспроизведение отключено.<br>
+Превью 328 × 270. Доля теней и светов рассчитана до сжатия превью по порогам Y′ &lt; 32 и Y′ ≥ 235 из 255. Яркость строк взята из полной плоскости Y′ в кодах видео. Отсчёт с нуля.</footer>
+</main>
+<script>
+const frames = /* DATA */;
+const $ = id => document.getElementById(id);
+const scenes = [
+ [24,0,89,'Контровой свет','Волосы и плечи остаются видны на почти чёрном фоне. Сравните начало и конец плана.'],
+ [170,170,180,'Чёрные кадры','С 170 по 180 каждый чётный кадр практически чёрный. Шаг в два кадра отделяет портрет от вставок.'],
+ [368,365,374,'Сцена','Два плана чередуются. Переключите шаг в два кадра, чтобы проследить поворот камеры в одном из них.'],
+ [600,598,612,'Сетка','В чётных кадрах видна сетка и вертикальная полоса, в нечётных — крупный план. Внутри кадра 600 освещение строк тоже различается.'],
+ [1135,1122,1155,'Огни','Следы далеких огней меняют направление вместе с движением камеры. Сравните их с силуэтом и кистью.'],
+ [1410,1400,1418,'Портрет','Посмотрите, как руки проходят перед лицом. К кадру 1414 блик на кольце вытягивается, а звенья цепочки ещё видны.'],
+ [1968,1964,1998,'Пауза','Портрет чередуется с темнотой. С 1978 по 1998 почти чёрные кадры идут подряд.'],
+ [2932,2929,2939,'Вспышка','Сравните яркость двух групп строк в кадрах 2931, 2932 и 2933. Более светлая группа меняется.'],
+ [3081,3077,3095,'Финал','На кадрах 3081, 3089 и 3093 чётные строки ближе к предыдущему кадру, нечётные — к следующему. Сравните с 3085.']
+];
+let current = 600, version = 0;
+const cells = ['','',''].map(()=>{
+ const fig = document.createElement('figure'), c = document.createElement('canvas'), label = document.createElement('figcaption');
+ c.width=328; c.height=270; fig.append(c,label); $('grid').append(fig);
+ return [c.getContext('2d'),label];
+});
+for(const [i,,,title] of scenes){
+ const btn=document.createElement('button'); btn.textContent=title;
+ btn.onclick=()=>{ $('mode').selectedIndex=[2932,3081].includes(i)?1:0; show(i) };
+ $('marks').append(btn);
+}
+const clock=i=>Math.floor(i/1440)+':'+String(Math.floor(i/24)%60).padStart(2,'0')+' + '+String(i%24).padStart(2,'0')+' кадр.';
+const cache = new Map();
+function display(slot,i,part,tag){
+ const [ctx,label]=cells[slot], token=version;
+ ctx.clearRect(0,0,328,270); label.textContent='';
+ if(i<0||i>=frames.length)return;
+ const path=(part?'lines':'pages')+'/'+Math.floor(i/48)+'.jpg';
+ if(!cache.has(path)){
+  const img=new Image(); img.src=path; cache.set(path,img);
+  if(cache.size>6)cache.delete(cache.keys().next().value);
+ }
+ const img=cache.get(path);
+ const paint=()=>{
+  if(version!==token)return;
+  ctx.drawImage(img,328*((part?2:1)*(i%6)+(part===2?1:0)),270*Math.floor(i%48/6),328,270,0,0,328,270);
+  label.textContent=tag;
+ };
+ if(img.naturalWidth)paint();else img.addEventListener('load',paint,{once:true});
+}
+function plot(){
+ const c=$('plot'), g=c.getContext('2d'), w=c.width, h=c.height;
+ g.fillStyle='#192221';g.fillRect(0,0,w,h);
+ for(const [idx,color] of [[2,'#b8f9ac'],[12,'#ffa674']]){
+  g.beginPath(); g.strokeStyle=color; g.lineWidth=1.6;
+  frames.forEach((r,i)=>g.lineTo(i*w/3144,h-2-Math.abs(r[idx])*(h-4)/255)); g.stroke();
+ }
+ g.fillStyle='white';g.fillRect(current*w/3144,0,3,h);
+}
+function show(i){
+ current=Math.min(3143,Math.max(0,Math.round(i))); version++;
+ const r=frames[current], mode=$('mode').selectedIndex, jump=mode===2?2:1;
+ $('num').value=current; $('time').textContent=clock(current)+'   /   № '+current;
+ const scene=scenes.findIndex(s=>current>=s[1]&&current<=s[2]);
+ Array.from($('marks').children).forEach((b,k)=>b.setAttribute('aria-current',String(k===scene)));
+ $('note').textContent=scene<0?'Сравните положение контуров и яркость в соседних кадрах.':scenes[scene][4];
+ if(mode===1){
+  display(0,current,0,'№ '+current+' · цвет');
+  display(1,current,1,'Чётные · '+r[10].toFixed(1)); display(2,current,2,'Нечётные · '+r[11].toFixed(1));
+ }else [current-jump,current,current+jump].forEach((j,k)=>display(k,j,0,'№ '+j+(k===1?' · выбран':'') ));
+ $('stats').textContent='';
+ for(const [key,val] of [['Яркость',r[2]],['Тени, %',r[3]],['Света, %',r[4]],['Δ строк',r[12]],['Δ с предыдущим',r[5]]]){
+  const el=document.createElement('span'), v=document.createElement('b');
+  v.textContent=val===null?'—':val.toFixed(1); el.append(key+' ',v); $('stats').append(el);
+ }
+ plot();
+}
+$('num').onchange=e=>show(Number(e.target.value));
+$('mode').onchange=()=>show(current);
+$('back').onclick=()=>show(current-1); $('next').onclick=()=>show(current+1);
+$('plot').onclick=e=>show(e.offsetX*3144/$('plot').clientWidth);
+document.addEventListener('keydown',e=>{
+ if(['INPUT','SELECT'].includes(e.target.tagName)||!['ArrowLeft','ArrowRight'].includes(e.key))return;
+ e.preventDefault(); show(current+(e.key==='ArrowLeft'?-1:1)*(e.shiftKey?24:1));
+});
+show(600);
+</script>
+</html>

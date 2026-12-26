@@ -2,6 +2,10 @@
 // Unit signal is saturation. The clock period stays fixed across exposures.
 #include <math.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <stdint.h>
 
 enum { W=320, H=240, CASES=3 };
@@ -18,6 +22,9 @@ static void spot(int cx,int cy,int height) {
 }
 
 int main(void) {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdout),_O_BINARY)==-1) return 1;
+#endif
     spot(100,100,24);
     spot(220,140,6);
     fprintf(stderr,"panel,x,flux,shutter,direct,leakage,peak\n");

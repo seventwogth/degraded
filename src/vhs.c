@@ -7,6 +7,7 @@
 
 typedef struct {
     double age,span,strength,centre,velocity,width;
+    double attack,release;
 } incident;
 
 typedef struct {
@@ -25,6 +26,8 @@ typedef struct {
     double post[2*RADIUS+1],scratch[W+2*RADIUS];
     double sn[W],cs[W],prior_i,prior_q,jitter;
     double drift,speed,slip,skew,flutter,pressure;
+    double tension,head_error,settling,switch_error,noise_floor,line_level;
+    double damage_rate;
     incident crease,stall,fade;
     double wander,azimuth,level,servo,head_end;
     uint64_t prior_start,origin;
@@ -53,8 +56,13 @@ static void trigger(incident *e,uint32_t key,double rate,double duration) {
     if (e->age<e->span || key>=(1-exp(-rate/50))*4294967296.) return;
     uint32_t rng=mix(key+1);
     e->age=-.5*(1+noise(&rng));
-    e->span=duration*(1+.65*noise(&rng));
-    e->strength=.98+.30*noise(&rng);
+    // A population of short disturbances with a tail of longer losses.
+    // The attack and recovery times are fractions of this incident's life.
+    double u=.5*(1+noise(&rng));
+    e->span=duration*(.18+2.46*u*u);
+    e->strength=.82+.49*noise(&rng);
+    e->attack=.18+.15*noise(&rng);
+    e->release=.36+.23*noise(&rng);
     e->centre=.50+.40*noise(&rng);
     e->velocity=.92*noise(&rng);
     e->width=.075+.055*noise(&rng);
@@ -64,7 +72,8 @@ static double envelope(const incident *e,double t) {
     double age=e->age+t;
     if (age<=0 || age>=e->span) return 0;
     double u=age/e->span;
-    return e->strength*fmin(1,fmin(6*u,2.8*(1-u)));
+    double a=fmin(1,fmin(u/e->attack,(1-u)/e->release));
+    return e->strength*a*a*(3-2*a);
 }
 
 static double crease_at(const incident *e,double t) {
@@ -95,8 +104,7 @@ void vhs_lowpass(double *h,double mhz) {
 // Quadrature phase discriminator. Contact loss lowers the carrier, not
 // picture brightness. In a deep dropout the limiter follows a competing
 // tone or loses lock to noise. Both are deliberately controllable scenarios.
-static double fm_read(deck *d,double i,double q,double spur,uint32_t *rng) {
-    double sigma=d->opt.profile==DG_VHS_SP ? .008 : .021;
+static double fm_read(deck *d,double i,double q,double sigma,double spur,uint32_t *rng) {
     i+=sigma*noise(rng);
     q+=sigma*noise(rng);
     if (spur!=0) {
@@ -109,15 +117,40 @@ static double fm_read(deck *d,double i,double q,double spur,uint32_t *rng) {
     return clip(delta/radians_mhz-4.1,-.12,.86);
 }
 
+// Smooth variation in the density of damage along the tape. Each knot
+// has mean one for a uniform hash. Random access needs no player history.
+static double wear(uint32_t track,uint32_t seed,unsigned period) {
+    uint32_t index=track/period;
+    double t=(track%period)/(double)period;
+    double a=mix(index+seed)/4294967296.,b=mix(index+1+seed)/4294967296.;
+    return .15+2.55*(a*a+(b*b-a*a)*t*t*(3-2*t));
+}
+
 // One track per field. A slipping transport accumulates a transverse
 // offset, in track pitches. The opposite head azimuth recurs every two
 // pitches. These are illustrative dynamics, not a calibrated servo.
 static void advance(deck *d,uint32_t track) {
-    uint32_t rng=mix(track^d->opt.player_seed^0x82ada27bu);
+    uint32_t rng=mix(track^mix(d->opt.player_seed^0x82ada27bu));
     d->speed=.94*d->speed+.008*noise(&rng);
     d->slip=remainder(d->slip+.012+d->speed,2);
     d->drift=.89*d->drift+.42*noise(&rng);
     d->skew=.72*d->skew+.55*noise(&rng);
+    // The drum clock remains periodic. Residual phase and settling after
+    // switching depend on the preceding field and the current tape tension.
+    uint32_t mech=mix(track^mix(d->opt.player_seed^0x5b20c7f1u));
+    d->tension=.978*d->tension+.21*noise(&mech);
+    d->noise_floor=.93*d->noise_floor+.37*noise(&mech);
+    double mismatch=6*d->tension+3*d->skew+2*noise(&mech);
+    if (!d->seen) d->head_error=26+4*noise(&mech); // initial acquisition
+    d->head_error=.85*d->head_error+.15*mismatch;
+    d->settling=clip(5+.21*fabs(d->head_error)+3*d->pressure+2*noise(&mech),2,18);
+    d->switch_error=clip(.5+.5*d->tension+.45*noise(&mech),.04,1.6);
+    d->damage_rate=d->opt.dropouts;
+    if (d->tape->map==MAP_CLUSTERED) {
+        uint32_t seed=d->opt.tape_seed;
+        d->damage_rate*=.8*wear(track,mix(seed^0x96fbc721u),37)
+                       +.2*wear(track,mix(seed^0xab8d6013u),7);
+    }
     if (!d->opt.instability) return;
     double rate=d->opt.event_rate;
     trigger(&d->crease,mix(track^mix(d->opt.tape_seed^0xe419b591u)),.44*rate,8);
@@ -189,13 +222,13 @@ static uint32_t defect(dg_vhs_trace *t,uint32_t track,unsigned row,uint32_t seed
 // Adjustable damage can start on any scan. Look back within the current
 // track for a slanted, tapered patch. The newest one wins on overlap.
 // Positions are properties of the tape and never consume player noise.
-static uint32_t damage(dg_vhs_trace *t,uint32_t track,unsigned row,const dg_vhs_options *opt,
+static uint32_t damage(dg_vhs_trace *t,uint32_t track,unsigned row,uint32_t tape_seed,double rate,
                        int left,int right) {
     uint32_t address=track*288u+row;
-    uint32_t seed=mix(opt->tape_seed^0x727eff41u);
+    uint32_t seed=mix(tape_seed^0x727eff41u);
     for (unsigned age=0;age<=row && age<7;++age) {
         uint32_t spot=mix((address-age)^seed);
-        if (spot>=opt->dropouts*(4294967296./288)) continue;
+        if (spot>=rate*(4294967296./288)) continue;
         uint32_t shape=mix(spot+1);
         // Short gaps are common, a few extend over seven scans.
         double size=(shape>>8)/16777216.;
@@ -323,6 +356,26 @@ static void combine(chroma_line *delay,components *s,int j,int sign,dg_vhs_trace
     trace->chroma_out+=s->u[j]*s->u[j]+s->v[j]*s->v[j];
 }
 
+// Linear sampling uses i and (only for a noninteger position) i+1.
+// The phase discriminator also uses the preceding RF sample.
+static bool touched(double p,unsigned first,unsigned length,bool fm) {
+    p=clip(p,0,W-1);
+    return length && ceil(p)>=first && (unsigned)p<first+length+(unsigned)fm;
+}
+
+static bool damaged(const dg_vhs_trace *t,double p,bool fm) {
+    return touched(p,t->first,t->length,fm) ||
+           touched(p,t->scar_first,t->scar_length,fm);
+}
+
+// The affine read head maps each source interval to at most one run.
+// Dilation by the postfilter may merge the runs.
+static void extend(dg_vhs_range runs[2],unsigned j) {
+    dg_vhs_range *r=&runs[runs[0].end && runs[0].end<j];
+    if (!r->end) r->first=j;
+    r->end=j+1;
+}
+
 static bool play_line(deck *d,const vhs_line *l) {
     bool worn=d->opt.profile!=DG_VHS_SP;
     bool tracking=d->opt.profile==DG_VHS_TRACKING;
@@ -346,7 +399,7 @@ static bool play_line(deck *d,const vhs_line *l) {
 
     unsigned row=(unsigned)dg_pal625_row(l->number-1)/2;
     uint32_t address=mix(track*625u+l->number);
-    uint32_t rng=mix(address^d->opt.player_seed);
+    uint32_t rng=mix(address^mix(d->opt.player_seed));
     double head=l->field%2 ? 1 : -1;
     double until=(DG_PAL_FIELD-(l->start-l->origin))/(double)H;
     bool switching=until<=(instability ? d->head_end : 6.5);
@@ -379,17 +432,20 @@ static bool play_line(deck *d,const vhs_line *l) {
     gap+=crease*.73+instability*clip(.024+.035*d->pressure+.016*d->wander,0,.15);
     // Relative RF at 4.4 MHz for a 4.85 m/s head. Gap is in micrometres.
     double contact=overlap*exp(-turn*gap*4.4/4.85);
-    double sw=switching ? (worn ? .18+.16*noise(&rng) : .45) : 1;
+    double sw=switching ? (worn ? clip(.65-.52*d->switch_error+.16*noise(&rng),.02,.9) : .45) : 1;
     contact*=sw;
 
     d->jitter=.75*d->jitter+noise(&rng)*(worn ? .49 : .14);
     double offset=d->jitter+(worn ? 2.7 : .45)*(d->drift+.45*d->flutter)
-        +head*(worn ? 24+7*d->skew : 3)*exp(-(double)row/10.)
+        +head*(worn ? d->head_error : .13*d->head_error)*exp(-(double)row/d->settling)
         +unlock*(12*d->flutter+24*noise(&rng));
-    if (switching) offset+=head*(worn ? 40 : 10)+noise(&rng)*(worn ? 27 : 3);
+    if (switching) offset+=d->switch_error*(head*(worn ? 40 : 10)+noise(&rng)*(worn ? 27 : 3));
     if (instability) {
-        offset+=instability*(4.5*d->wander+4*d->flutter+2*d->pressure+1.7*noise(&transport))
-               +d->servo*(82*(t-.42)+26*d->skew)+crease*(53*d->flutter+28*noise(&transport));
+        // Noise order v1: transport jitter then crease, even at zero gain.
+        double jitter_noise=noise(&transport);
+        double crease_noise=noise(&transport);
+        offset+=instability*(4.5*d->wander+4*d->flutter+2*d->pressure+1.7*jitter_noise)
+               +d->servo*(82*(t-.42)+26*d->skew)+crease*(53*d->flutter+28*crease_noise);
         if (switching) offset+=instability*(48*d->pressure+41*noise(&transport));
     }
     dg_vhs_trace trace={.start=l->start,.offset=offset,.contact=contact,.switching=switching,
@@ -398,7 +454,7 @@ static bool play_line(deck *d,const vhs_line *l) {
     scan(&trace,&d->opt.scar,l->origin,left,right);
     if (instability) porch(d,&trace,l,&transport);
     uint32_t tape=0;
-    if (d->opt.custom_dropouts) tape=damage(&trace,track,row,&d->opt,left,right);
+    if (d->damage_rate>0) tape=damage(&trace,track,row,d->opt.tape_seed,d->damage_rate,left,right);
     else if (d->tape->map==MAP_WORN) tape=defect(&trace,track,row,d->opt.tape_seed,left,right);
 
     double delay=worn ? 8+1.8*d->drift+5*loss : 3;
@@ -407,9 +463,19 @@ static bool play_line(deck *d,const vhs_line *l) {
     delay+=instability*(3.2*d->azimuth+2.5*d->flutter)+10*stall;
     phase+=instability*.18*d->azimuth+fade*d->skew;
     double co=cos(phase),si=sin(phase);
-    double u_noise=0,v_noise=0,level=(worn ? .005 : .001)*noise(&rng);
-    double slope=(worn ? 1.3 : .35)*noise(&rng)+unlock*25*noise(&rng);
+    // Shared gain for the RF and colour preamps. Preserve short-range
+    // correlation of the black level across scans within a pass.
+    double floor_gain=clip(1+.38*d->noise_floor+.14*d->pressure,.4,1.9);
+    double sigma=(worn ? .021 : .008)*floor_gain;
+    d->line_level=.83*d->line_level+.56*noise(&rng);
+    double u_noise=0,v_noise=0,level=(worn ? .005 : .001)*d->line_level*floor_gain;
+    // Noise order v1: always consume both draws, including locked playback.
+    double base_noise=noise(&rng);
+    double unlock_noise=noise(&rng);
+    double slope=(worn ? 1.3 : .35)*base_noise+unlock*25*unlock_noise;
     slope+=instability*(d->speed*210+2.1*d->flutter)+stall*33*d->pressure;
+    trace.slope=slope;
+    trace.colour_delay=delay;
     level+=instability*(.012*d->level+.007*d->wander);
     double *out=d->output+l->start+ACTIVE;
     components *s=&d->signal,*past=d->history+d->rows%2;
@@ -420,6 +486,15 @@ static bool play_line(deck *d,const vhs_line *l) {
     d->prior_i=contact*points[-1].i/VHS_SCALE+prior.i;
     d->prior_q=contact*points[-1].q/VHS_SCALE+prior.q;
     double roughness=0,playback=0;
+    // The interfering carrier in a gap was previously restarted with the
+    // same phase at the left of every scan. Vary it per physical patch.
+    double spur_mhz=(tape&8) ? 4.88 : 3.96;
+    double spur_phase=0;
+    if (trace.length && d->tape->map==MAP_CLUSTERED) {
+        uint32_t key=mix(tape^0x835f4bc1u);
+        spur_mhz+=.11*noise(&key);
+        spur_phase=12*noise(&key);
+    }
     double main_energy=0,side_energy=0,mixed_energy=0,chroma_energy=0;
     for (int j=0;j<W;++j) {
         double depth=depth_at((unsigned)j,trace.first,trace.length);
@@ -430,7 +505,7 @@ static bool play_line(deck *d,const vhs_line *l) {
         double envelope=clip(contact+overlap*(.028+unlock*.17)*roughness,0,1)*attenuation;
         double spur=0;
         if (depth>0 && (tape&16) && (unsigned)j>=trace.first && (unsigned)j<trace.first+trace.length)
-            spur=(tape&8 ? 4.88 : 3.96)*j;
+            spur=spur_mhz*j+spur_phase;
 
         bands other=pickup(side,neighbours,j);
         double ai=envelope*points[j].i/VHS_SCALE,aq=envelope*points[j].q/VHS_SCALE;
@@ -442,7 +517,7 @@ static bool play_line(deck *d,const vhs_line *l) {
             mixed_energy+=i*i+q*q;
             chroma_energy+=attenuation*attenuation*(other.u*other.u+other.v*other.v);
         }
-        double demod=fm_read(d,i,q,spur,&rng);
+        double demod=fm_read(d,i,q,sigma,spur,&rng);
         if (!j || j==left) playback=demod;
         s->y[j]=(demod+.85*playback)/1.85;
         playback+=.16*(s->y[j]-playback);
@@ -457,7 +532,7 @@ static bool play_line(deck *d,const vhs_line *l) {
         double agc=1/fmax(.20,rf);
         double gate=clip((rf-.025)/.12,0,1);
         double gain=gate*(worn ? .90 : .97)*agc;
-        double hiss=(worn ? .0027 : .0011)*agc;
+        double hiss=(worn ? .0027 : .0011)*agc*floor_gain;
         if (instability) {
             hiss+=.004*instability*agc;
             gain*=clip(1-.52*fade-.15*stall,0,1);
@@ -484,9 +559,18 @@ static bool play_line(deck *d,const vhs_line *l) {
 
     // Residual time-base error is a displacement of the recovered signal.
     // It cannot change the waveform already recorded by another machine.
+    bool truth=d->opt.truth && (trace.length || trace.scar_length);
+    // Prefix sums give the support of the centred FIR in constant time.
+    unsigned affected[W+1]={0};
+    bool chroma_mask[W];
     double carrier=l->burst_rad-l->sign*turn*3/8;
     for (int j=0;j<W;++j) {
         double p=j-offset-slope*(j/(double)W-.5);
+        if (truth) {
+            bool valid=!(instability && (p<0 || p>W-1));
+            affected[j+1]=affected[j]+(valid && damaged(&trace,p,true));
+            chroma_mask[j]=damaged(&trace,p-delay,false);
+        }
         double u=sample(s->u,p-delay),v=sample(s->v,p-delay);
         d->readout.y[j]=level+(instability && (p<0 || p>W-1) ? 0 : sample(s->y,p));
         d->readout.u[j]=co*u-si*v;
@@ -503,9 +587,24 @@ static bool play_line(deck *d,const vhs_line *l) {
         bool missing=((unsigned)j>=trace.first && (unsigned)j<trace.first+trace.length) ||
                      ((unsigned)j>=trace.scar_first && (unsigned)j<trace.scar_first+trace.scar_length);
         double y=d->readout.y[j],a=d->readout.u[j],b=d->readout.v[j];
-        if (missing && d->opt.compensate && j>=old_left && j<old_right) {
-            y=past->y[j]; a=past->u[j]; b=past->v[j];
-            ++trace.replaced;
+        if (j>=old_left && j<old_right) {
+            if (truth) {
+                int lo=j<RADIUS ? 0 : j-RADIUS;
+                int hi=j+RADIUS<W ? j+RADIUS+1 : W;
+                bool replace_y=affected[hi]!=affected[lo];
+                if (replace_y) {
+                    y=past->y[j];
+                    extend(trace.replaced_y,j);
+                }
+                if (chroma_mask[j]) {
+                    a=past->u[j]; b=past->v[j];
+                    extend(trace.replaced_c,j);
+                }
+                if (replace_y || chroma_mask[j]) ++trace.replaced;
+            } else if (missing && d->opt.compensate) {
+                y=past->y[j]; a=past->u[j]; b=past->v[j];
+                ++trace.replaced;
+            }
         }
         past->y[j]=y;
         past->u[j]=a;
@@ -518,7 +617,7 @@ static bool play_line(deck *d,const vhs_line *l) {
 
 bool dg_vhs_replay(const dg_vhs_tape *t,double *output,size_t count,
                    const dg_vhs_options *o,dg_vhs_probe probe,void *context) {
-    if (!t || !output || !o || count!=t->count ||
+    if (!t || !output || !o || (o->truth && o->compensate) || count!=t->count ||
         o->profile<DG_VHS_SP || o->profile>DG_VHS_TRACKING ||
         !(o->instability>=0 && o->instability<=2) ||
         !(o->event_rate>=0 && o->event_rate<=12) || !(fabs(o->tracking_um)<=49)) return false;
@@ -529,8 +628,7 @@ bool dg_vhs_replay(const dg_vhs_tape *t,double *output,size_t count,
     d->opt=*o;
     d->opt.tape_seed=t->seed;
     d->opt.scar=t->scar;
-    d->opt.custom_dropouts=t->map==MAP_CUSTOM;
-    d->opt.dropouts=t->dropouts;
+    d->opt.dropouts=t->map==MAP_CUSTOM || t->map==MAP_CLUSTERED ? t->dropouts : 0;
     d->probe=probe;
     d->context=context;
     vhs_lowpass(d->post,3.0);

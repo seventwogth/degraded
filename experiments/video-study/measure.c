@@ -2,6 +2,10 @@
 // fraction of near-white / near-black pixels. This measures the delivered copy.
 #include <stdint.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <stdlib.h>
 
 enum { W = 720, H = 480, CHANNELS = 3 };
@@ -48,6 +52,9 @@ static int coverage(Frame frame, double top, double bottom) {
 }
 
 int main(void) {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin),_O_BINARY)==-1) return 1;
+#endif
     puts("frame,seconds,white_pct,dark_pct,delta_rgb,x260,w260,x350,w350,x440,w440,rows");
     unsigned n = 0;
     for (;;) {

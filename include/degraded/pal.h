@@ -47,6 +47,12 @@ typedef struct {
     bool h_sync,v_sync;
     double h_error,v_error; // samples and raster rows
     double expansion,saturation; // relative raster growth, colour recovery gain
+    // Closed-loop receiver only. Phase error is valid when h_sync is true.
+    bool h_locked;
+    double h_phase,h_period; // measured edge minus prediction, NCO period (samples)
+    bool v_locked,c_locked,c_sync;
+    double v_phase,v_period; // most recent field error and period (samples)
+    double c_phase,c_hz; // phase detector (rad, valid with c_sync), oscillator (Hz)
 } dg_pal_line;
 
 typedef struct dg_pal_receiver dg_pal_receiver;
@@ -56,6 +62,14 @@ void dg_pal_receiver_destroy(dg_pal_receiver *receiver);
 void dg_pal_receiver_reset(dg_pal_receiver *receiver);
 // Enable a free-running raster after initial PAL-03 acquisition. Resets lock.
 void dg_pal_receiver_flywheel(dg_pal_receiver *receiver,bool enabled);
+// Select all three PLLs instead of fixed-grid decoding. The line oscillator
+// free-runs at nominal line frequency * (1 + ppm/1e6), |ppm| <= 2000.
+// sync_delay is the sync branch's fractional threshold delay in samples.
+// Resets acquisition. Calling dg_pal_receiver_flywheel leaves PLL mode.
+bool dg_pal_receiver_pll(dg_pal_receiver *receiver,double ppm,double sync_delay);
+// Independent free-running field and colour oscillators (defaults 0 ppm).
+// Call after selecting PLL mode. Resets acquisition.
+bool dg_pal_receiver_oscillators(dg_pal_receiver *receiver,double field_ppm,double colour_ppm);
 
 // Supply finite, contiguous voltages at DG_PAL_RATE. Both channels start at
 // the same sample. Called synchronously with a borrowed line. Return false to stop.

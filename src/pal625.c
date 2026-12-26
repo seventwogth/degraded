@@ -90,8 +90,12 @@ void pal625_label(field_clock *c,dg_pal_line *line,double carrier_rad) {
     uint64_t dt=line->start-c->origin;
     if (dt>=DG_PAL_FIELD || dt%H!=(c->second ? HALF : 0)) return;
     unsigned number=(c->second ? 314 : 1)+(unsigned)(dt/H);
+    pal625_identify(c,line,number,carrier_rad*dt);
+}
+
+void pal625_identify(field_clock *c,dg_pal_line *line,unsigned number,double advance) {
     if (!c->field && line->sign) {
-        double phase=remainder(line->burst_rad-line->sign*3*pi/4-carrier_rad*dt,2*pi);
+        double phase=remainder(line->burst_rad-line->sign*3*pi/4-advance,2*pi);
         int first_sign=(number%2) ? line->sign : -line->sign;
         unsigned f=(first_sign<0 ? 2u : 0u)+(c->second ? 1u : 0u);
         double offset=remainder(phase-f*3*pi/4,2*pi);

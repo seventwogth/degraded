@@ -6,6 +6,7 @@
 
 | Публикация | Что проверено |
 | --- | --- |
+| Ghost Mountain, [OUTLAST](https://www.youtube.com/watch?v=oj_vlUbu6_I) | [Измерения](../research/visual/outlast.md) по 3 144 кадрам AV1 1310 × 1080. Монтаж через кадр около 00:25, портрет на 00:58, фазы вспышки в чётных и нечётных строках на 02:08 |
 | Kai Angel & 9mice, [LIPSTICK, официальная публикация](https://www.youtube.com/watch?v=28rboCjfW_E) · [кадр с автомобилем](https://i.ytimg.com/vi/28rboCjfW_E/hq1.jpg) · [публикация viperrviperrviperr на RUTUBE](https://rutube.ru/video/b7404cf3329d51706f9895d581f795fc/) | По второй копии проверены 6 293 кадра. Время и координаты относятся к ней. Белый автомобиль на 00:24,32–00:24,48, проверка на бутылке на 02:38,08 и сравнение с оранжевым автомобилем на 02:51 |
 | bladee, [egobaby, официальная публикация](https://www.youtube.com/watch?v=YbMrRegZ3H0) · [титр](https://i.ytimg.com/vi/YbMrRegZ3H0/maxresdefault.jpg) · [площадка у Tom Schneider](https://www.tomschneider.info/21145557) | Авторство титров в описании, геометрия декорации. В локальной копии 3 974 кадра. Разобраны по кадрам первое появление на 00:17–00:26 и отключение графики. Второй титр для сравнения на 00:45–00:56 |
 | It’s Nice That, [интервью Maurice Andresen, 1 сентября 2021](https://www.itsnicethat.com/articles/maurice-andresen-animation-010921) | Рассказ о 3D, процедурных инструментах и Object Agency. Упоминание Houdini относится к другому проекту. Технику egobaby по этому источнику установить нельзя |

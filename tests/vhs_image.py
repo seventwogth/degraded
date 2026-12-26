@@ -101,6 +101,7 @@ def check(exe, root):
     deck = ["--seed", 76, "--tracking-um", 12, "--compensate"]
     fresh = run("fresh", *flags, *deck)
     data = path.read_bytes()
+    assert struct.unpack_from("<I", data, 44)[0] == 3
     run("exists", *flags, fail=True)
     src.unlink()
     load = ["tape", "--input", path]
@@ -115,6 +116,19 @@ def check(exe, root):
     for col in ("drop_first", "drop_length", "scar_first", "scar_length"):
         np.testing.assert_array_equal(a[col], b[col])
     assert not np.array_equal(a["offset_samples"], b["offset_samples"])
+
+    # Old images store the algorithm number, not the generated patches.
+    # Loading them must not silently substitute the clustered distribution.
+    for version in (1, 2):
+        legacy = bytearray(data)
+        struct.pack_into("<I", legacy, 44, version)
+        if version == 1:
+            struct.pack_into("<d", legacy, 48, 0)
+        (root/"legacy.dgv").write_bytes(legacy)
+        folder = run(f"map-{version}", "tape", "--input", "legacy.dgv", "--vhs", "worn", *deck)
+        rows = np.genfromtxt(folder/"vhs.csv", names=True, delimiter=",")
+        assert not np.array_equal(rows["drop_length"], a["drop_length"])
+        np.testing.assert_array_equal(rows["offset_samples"], a["offset_samples"])
 
     # The chroma delay must ignore both current and old damaged samples.
     # Concealment uses a different buffer further along the signal path.
