@@ -6,6 +6,8 @@
 #include "samples.h"
 #include "sampling_clock.h"
 #include "bridge.h"
+#include "pal_channel.h"
+#include "frontend.h"
 #include "raster.h"
 
 #include <errno.h>
@@ -39,7 +41,8 @@ typedef struct {
     dg_node wire;
     bool loaded,no_title,preview,crt_video,flywheel,pll;
     double tx_ppm,adc_ppm,fsc_ppm,rx_ppm,v_ppm,colour_ppm;
-    bool fsc_set,sinc,camera_log;
+    bool fsc_set,sinc,camera_log,typed,physical;
+    double rise_ns,termination;
     const char *mix_path;
     bool mix_rgb, mix_control;
     double b_ppm,b_offset_ms;
@@ -58,7 +61,8 @@ typedef struct {
 
 static void usage(FILE *f) {
     fputs("degraded [--image input.png | --input cvbs.f32] [--out DIR]\n"
-          "         [--loaded] [--echo GAIN] [--noise PEAK_V] [--seed N]\n"
+          "         [--physical [--rise-ns NS] [--termination-ohm R]] (PAL-03, defaults 200 ns, 75 ohms)\n"
+          "         [--typed-channel] [--loaded] [--echo GAIN] [--noise PEAK_V] [--seed N]\n"
           "         [--channel-c-pf PF] [--sync-r OHMS] [--sync-c-pf PF]\n"
           "         [--block N] [--drop-burst FIRST COUNT] (photo or active rows per PAL video field)\n"
           "         [--pal03 black|50i|25p|image|video|replay|tape] [--no-title]\n"
@@ -189,6 +193,8 @@ static bool parse(options *o,int argc,char **argv) {
     bool height_set=false;
     for (int i=1;i<argc;++i) {
         const char *key=argv[i];
+        if (!strcmp(key,"--physical")) { o->physical=o->pll=true; continue; }
+        if (!strcmp(key,"--typed-channel")) { o->typed=true; continue; }
         if (!strcmp(key,"--loaded")) { o->loaded=true; continue; }
         if (!strcmp(key,"--vhs-truth")) { o->vhs.truth=true; continue; }
         if (!strcmp(key,"--vhs-strict")) { o->strict_record=true; continue; }
@@ -211,6 +217,12 @@ static bool parse(options *o,int argc,char **argv) {
         if (++i==argc || !*argv[i]) return false;
         const char *arg=argv[i];
         if (!strcmp(key,"--out")) o->out=arg;
+        else if (!strcmp(key,"--rise-ns")) {
+            if (!number(arg,&o->rise_ns) || o->rise_ns<20 || o->rise_ns>500) return false;
+        }
+        else if (!strcmp(key,"--termination-ohm")) {
+            if (!number(arg,&o->termination) || o->termination<10 || o->termination>10000) return false;
+        }
         else if (!strcmp(key,"--resampler")) {
             if (strcmp(arg,"cubic") && strcmp(arg,"sinc")) return false;
             o->sinc=!strcmp(arg,"sinc");
@@ -422,6 +434,13 @@ static bool parse(options *o,int argc,char **argv) {
         fputs("--resampler sinc currently requires a single source.\n",stderr);
         return false;
     }
+    if ((o->termination || o->rise_ns) && !o->physical) return false;
+    if (o->physical && (o->raster || o->mix_path)) {
+        fputs("--physical needs one PAL-03 source and a diagnostics directory.\n",stderr);
+        return false;
+    }
+    if (!o->termination) o->termination=75;
+    if (!o->rise_ns) o->rise_ns=200;
     if (o->mix_control && !o->mix_path) return false;
     if (o->pll) o->flywheel=true;
     if ((o->preview || o->vhs.profile || o->flywheel) && !o->scene) return false;
@@ -453,7 +472,28 @@ typedef struct {
     double *playback;
     dg_vhs_trace *trace;
     size_t traces,trace_capacity;
+    pal_pulse *pulses;
+    size_t pulse_count,pulse_capacity;
 } result;
+
+static bool pulse_trace(void *context,const pal_pulse *pulse) {
+    result *res=context;
+    if (res->pulse_count==res->pulse_capacity) return false;
+    res->pulses[res->pulse_count++]=*pulse;
+    return true;
+}
+
+static bool write_pulses(const char *path,const result *res) {
+    FILE *f=fopen(path,"w");
+    if (!f) { perror(path); return false; }
+    bool ok=fputs("fall_sample,rise_sample,width_samples,quality,black_V,gain\n",f)>=0;
+    for (size_t i=0;ok && i<res->pulse_count;++i) {
+        const pal_pulse *p=res->pulses+i;
+        ok=fprintf(f,"%.9f,%.9f,%.9f,%.8f,%.9g,%.9g\n",p->fall,p->rise,p->rise-p->fall,
+                   p->quality,p->black,p->gain)>=0;
+    }
+    return fclose(f)==0 && ok;
+}
 
 static bool edit_tape(dg_vhs_tape *t,const vhs_edit *e) {
     if (!e->clip) return dg_vhs_erase(t,e->start,e->count,e->peak);
@@ -554,7 +594,7 @@ static bool render(const options *o,const double *source,size_t length,result *r
     bool resample=tx_clock.denominator!=1 || tx_clock.step.tick!=1;
     dg_waveform b={NULL,0,dg_clock_rate(&b_clock),o->b_offset_ms*(DG_PAL_RATE/1000)};
     double *second=NULL;
-    const double rs=o->loaded ? 37.5 : 0, r=o->sync_r, c=o->sync_c_pf*1e-12;
+    const double rs=o->loaded ? 75*o->termination/(75+o->termination) : 0, r=o->sync_r, c=o->sync_c_pf*1e-12;
     double delay=ceil(DG_PAL_RATE*(r+rs)*c*log(2.0));
     if (!(delay>=1 && delay<=DG_PAL_MAX_LAG+1)) {
         fprintf(stderr,"Sync filter delay outside the receiver range (0..%d samples).\n",DG_PAL_MAX_LAG);
@@ -563,11 +603,25 @@ static bool render(const options *o,const double *source,size_t length,result *r
     unsigned lag=(unsigned)delay-1;
     dg_graph *g=o->channel;
     dg_pal_receiver *rx=dg_pal_receiver_create(lag);
-    double *block=malloc(4*o->block*sizeof(*block));
+    double *block=malloc((o->typed ? 5 : 4)*o->block*sizeof(*block));
+    pal_channel compiled={0};
+    dg_runtime *runtime=NULL;
     bool ok=false;
+    pal_input *front=NULL;
+    pal_driver driver;
     dg_bridge *bridge=NULL;
     size_t consumed=0;
     if (!rx || !block) goto done;
+    if (o->physical) {
+        if (!pal_driver_init(&driver,o->rise_ns,o->termination)) goto done;
+        front=malloc(sizeof(*front));
+        // Accepted pulses occupy at least 50 samples, even at the width tolerance.
+        res->pulse_capacity=length/48+1;
+        if (res->pulse_capacity>SIZE_MAX/sizeof(pal_pulse)) goto done;
+        res->pulses=malloc(res->pulse_capacity*sizeof(pal_pulse));
+        if (!front || !res->pulses) goto done;
+        pal_input_init(front,pulse_trace,res);
+    }
     if (o->sinc && resample) {
         uint64_t den=tx_clock.denominator;
         uint64_t step=tx_clock.step.tick*den+tx_clock.step.remainder;
@@ -583,26 +637,32 @@ static bool render(const options *o,const double *source,size_t length,result *r
     }
     if (o->pll) {
         double threshold=DG_PAL_RATE*(r+rs)*c*log(2.);
-        if (!dg_pal_receiver_pll(rx,o->rx_ppm,fmax(0,threshold-.5)) ||
+        if (!dg_pal_receiver_pll(rx,o->rx_ppm,front ? threshold : fmax(0,threshold-.5)) ||
             !dg_pal_receiver_oscillators(rx,o->v_ppm,o->colour_ppm)) goto done;
     } else if (o->flywheel) dg_pal_receiver_flywheel(rx,true);
 
-    dg_node echo=dg_delay(g,o->wire,DG_PAL_RATE/1000000);
-    dg_node sum=dg_mix(g,o->wire,1,echo,o->echo);
-    dg_node noise=dg_noise(g,o->seed,o->noise);
-    dg_node channel=dg_mix(g,sum,1,noise,1);
-    // An ideal buffer isolates this optional channel filter from the receiver.
-    if (o->channel_c_pf>0)
-        channel=dg_lowpass_rc(g,channel,100,o->channel_c_pf*1e-12);
-    // B is the capacitor voltage at the end of the interval. A uses
-    // the charge present at its start. See docs/research/electronics/video.md.
-    dg_node sync=dg_lowpass_rc(g,channel,r+rs,c);
-    dg_node video=channel;
-    if (o->loaded) {
-        dg_node initial=dg_delay(g,sync,1);
-        video=dg_mix(g,channel,r/(r+rs),initial,rs/(r+rs));
+    dg_probe taps[]={{0,block},{0,block+o->block},{0,block+2*o->block}};
+    if (o->typed) {
+        compiled=pal_channel_compile(o->seed,o->echo,o->noise,o->channel_c_pf*1e-12,r,rs,c);
+        runtime=dg_runtime_create(compiled.plan);
+        if (!runtime) goto done;
+    } else {
+        dg_node echo=dg_delay(g,o->wire,DG_PAL_RATE/1000000);
+        dg_node sum=dg_mix(g,o->wire,1,echo,o->echo);
+        dg_node noise=dg_noise(g,o->seed,o->noise);
+        dg_node channel=dg_mix(g,sum,1,noise,1);
+        if (o->channel_c_pf>0)
+            channel=dg_lowpass_rc(g,channel,100,o->channel_c_pf*1e-12);
+        dg_node sync=dg_lowpass_rc(g,channel,r+rs,c);
+        dg_node video=channel;
+        if (o->loaded) {
+            dg_node initial=dg_delay(g,sync,1);
+            video=dg_mix(g,channel,r/(r+rs),initial,rs/(r+rs));
+        }
+        taps[0].node=channel;
+        taps[1].node=video;
+        taps[2].node=sync;
     }
-    dg_probe taps[]={{channel,block},{video,block+o->block},{sync,block+2*o->block}};
     while (dg_graph_position(g)<length) {
         size_t start=(size_t)dg_graph_position(g);
         size_t n=length-start<o->block ? length-start : o->block;
@@ -627,17 +687,33 @@ static bool render(const options *o,const double *source,size_t length,result *r
             if (second) dg_mix_block(tx,n,start,&b,o->points,o->point_count);
             input=tx;
         }
-        if (!dg_render(g,input,n,taps,3)) goto done;
+        if (front) {
+            double *wire=block+3*o->block;
+            for (size_t i=0;i<n;++i) wire[i]=pal_drive(&driver,input[i]);
+            input=wire;
+        }
+        if (runtime) {
+            dg_probe wire={o->wire,block+4*o->block};
+            dg_feed feed={compiled.input,wire.samples};
+            dg_tap out[]={{compiled.channel,taps[0].samples},{compiled.video,taps[1].samples},
+                          {compiled.sync,taps[2].samples}};
+            if (!dg_render(g,input,n,&wire,1) || !dg_patch_process(runtime,n,&feed,1,out,3)) goto done;
+        } else if (!dg_render(g,input,n,taps,3)) goto done;
         if (start<DG_PAL_H) {
             size_t bytes=(n<DG_PAL_H-start ? n : DG_PAL_H-start)*sizeof(double);
             memcpy(res->capture.channel+start,taps[0].samples,bytes);
             memcpy(res->capture.video+start,taps[1].samples,bytes);
             memcpy(res->capture.sync+start,taps[2].samples,bytes);
         }
-        if (!dg_pal_decode(rx,taps[1].samples,taps[2].samples,n,collect,res)) goto done;
+        if (front) {
+            if (!pal625_receive(rx,front,taps[1].samples,taps[2].samples,n,collect,res)) goto done;
+        } else if (!dg_pal_decode(rx,taps[1].samples,taps[2].samples,n,collect,res)) goto done;
     }
     ok=true;
 done:
+    free(front);
+    dg_runtime_destroy(runtime);
+    dg_plan_destroy(compiled.plan);
     dg_bridge_destroy(bridge);
     free(second);
     free(block);
@@ -729,9 +805,9 @@ static bool save(const options *o,const double *source,size_t length,const resul
     int created=mkdir(o->out,0777);
 #endif
     if (created!=0 && errno!=EEXIST) { perror(o->out); return false; }
-    enum { IMAGE, LINES, SAMPLES, PLOT, SIGNAL, FIELDS, PLAYBACK, TRACE, CAMERA, FILE_COUNT };
+    enum { IMAGE, LINES, SAMPLES, PLOT, SIGNAL, FIELDS, PLAYBACK, TRACE, CAMERA, EDGES, FILE_COUNT };
     const char *files[FILE_COUNT]={"decoded.png","lines.csv","scope.csv","scope.svg","cvbs.f32","fields.png",
-                                   "playback.f32","vhs.csv","camera.csv"};
+                                   "playback.f32","vhs.csv","camera.csv","edges.csv"};
     char paths[FILE_COUNT+DISPLAY_COUNT][4096];
     file_id input;
     const char *original=o->input ? o->input : o->image;
@@ -739,6 +815,7 @@ static bool save(const options *o,const double *source,size_t length,const resul
     if (original && !identify(original,&input)) { perror(original); return false; }
     int total=FILE_COUNT+(o->preview ? DISPLAY_COUNT : 0);
     for (int i=0;i<total;++i) {
+        if (i==EDGES && !o->physical) continue;
         if (i==CAMERA && !o->camera_log) continue;
         if (i==FILE_COUNT+CRT_VIDEO && !o->crt_video) continue;
         if ((i==TRACE || i==PLAYBACK) && !res->playback) continue;
@@ -788,7 +865,8 @@ static bool save(const options *o,const double *source,size_t length,const resul
     const double *video=res->playback ? res->playback : source;
     if (res->playback && (!write_signal(paths[PLAYBACK],video,length) ||
                           !write_trace(paths[TRACE],res,o->vhs.chroma_2h,o->vhs.truth))) return false;
-    return (!o->camera_log || write_camera_log(paths[CAMERA],&o->camera))
+    return (!o->physical || write_pulses(paths[EDGES],res))
+        && (!o->camera_log || write_camera_log(paths[CAMERA],&o->camera))
         && write_lines(paths[LINES],res,o)
         && write_scope_csv(paths[SAMPLES],video,count,&res->capture)
         && write_scope_svg(paths[PLOT],video,count,&res->capture)
@@ -898,6 +976,7 @@ int main(int argc,char **argv) {
 done:
     dg_vhs_destroy(tape);
     free(log.fields);
+    free(res.pulses);
     free(res.trace);
     free(res.playback);
     free(res.lines);

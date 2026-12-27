@@ -515,6 +515,10 @@ def main():
     p.add_argument('--b-offset-ms', type=float, help='B phase advance in ms, negative delays it')
     p.add_argument('--mix-point', type=float, action='append', nargs=2, metavar=('MS','B_GAIN'),
                    help='linear voltage crossfade, ordered points, 0=A and 1=B')
+    p.add_argument('--typed-channel', action='store_true', help='compile echo, noise and receiver branches')
+    p.add_argument('--physical', action='store_true', help='enable line driver, AC coupling, clamp and sync AGC')
+    p.add_argument('--rise-ns', type=float, help='10-90 percent driver rise time (20..500 ns)')
+    p.add_argument('--termination-ohm', type=float, help='CVBS line termination (10..10000 ohms)')
     p.add_argument('--resampler', choices=('cubic','sinc'), help='TX to ADC interpolation (default cubic)')
     p.add_argument('--tx-ppm', type=float, help='transmitter clock offset in ppm, enables PLL')
     p.add_argument('--adc-ppm', type=float, help='receiver sample clock offset in ppm, enables PLL')
@@ -562,6 +566,16 @@ def main():
         p.error('B controls require --mix-b')
     clocks = ('tx_ppm', 'adc_ppm', 'fsc_ppm', 'rx_ppm', 'v_ppm', 'colour_ppm')
     intervals = ('omit_h', 'omit_v', 'omit_burst')
+    if a.physical:
+        if a.mix_b:
+            p.error('--physical requires a single source')
+        a.pll = True
+        a.rise_ns = 200 if a.rise_ns is None else a.rise_ns
+        a.termination_ohm = 75 if a.termination_ohm is None else a.termination_ohm
+        if not 20 <= a.rise_ns <= 500 or not 10 <= a.termination_ohm <= 10000:
+            p.error('expected 20..500 ns and 10..10000 ohms')
+    elif a.rise_ns is not None or a.termination_ohm is not None:
+        p.error('line controls require --physical')
     if a.resampler:
         if a.resampler == 'sinc' and a.mix_b:
             p.error('--resampler sinc requires a single source')
@@ -584,6 +598,10 @@ def main():
     monitor = manual or a.delay_fields is not None
     if a.field_order != 'auto' and (not a.media or a.showcase):
         p.error('--field-order needs a regular video input')
+    if a.physical and monitor:
+        p.error('--physical requires a regular receiver output')
+    if a.typed_channel and a.showcase:
+        p.error('--typed-channel requires a regular take')
     a.monitor = monitor
     if a.showcase:
         if not a.media or not a.seconds or a.output.suffix.lower() != '.mp4':
@@ -734,6 +752,10 @@ def main():
                 flags.append('--compensate')
             if a.chroma_2h:
                 flags.append('--chroma-2h')
+        if a.typed_channel:
+            flags.append('--typed-channel')
+        if a.physical:
+            flags += ['--physical', '--rise-ns', str(a.rise_ns), '--termination-ohm', str(a.termination_ohm)]
         if a.pll:
             flags.append('--pll')
             if a.resampler:
@@ -761,6 +783,10 @@ def main():
                                 b_offset_ms=a.b_offset_ms, mix_point=a.mix_point)
             if a.cvbs:
                 settings['cvbs'] = a.cvbs
+            if a.typed_channel:
+                settings['typed_channel'] = True
+            if a.physical:
+                settings.update(physical=True, rise_ns=a.rise_ns, termination_ohm=a.termination_ohm)
             if a.pll:
                 settings.update(pll=True, resampler=a.resampler or "cubic", **{k: getattr(a,k) or 0 for k in clocks})
                 if a.fsc_ppm is None:

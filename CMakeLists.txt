@@ -19,7 +19,7 @@ elseif(DG_SANITIZE)
     message(FATAL_ERROR "DG_SANITIZE requires GCC or Clang")
 endif()
 
-add_library(degraded_core STATIC src/bridge.c src/timebase.c src/signal.c src/pal.c src/pal625.c src/pal_pll.c src/display.c src/crt.c src/xy.c
+add_library(degraded_core STATIC src/frontend.c src/patch.c src/pal_channel.c src/bridge.c src/timebase.c src/signal.c src/pal.c src/pal625.c src/pal_pll.c src/display.c src/crt.c src/xy.c
     src/vhs.c src/vhs_record.c src/vhs_edit.c src/vhs_image.c
     src/tape.c src/head.c src/magnetic.c src/cassette.c src/audio.c src/scan.c src/copier.c src/nipkow.c)
 target_include_directories(degraded_core PUBLIC include)
@@ -62,11 +62,13 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(name bridge clock signal pal fields display tape head magnetic audio vhs_surface scan copier nipkow xy)
+    foreach(name frontend patch bridge clock signal pal fields display tape head magnetic audio vhs_surface scan copier nipkow xy)
         add_executable(test_${name} tests/${name}.c)
         target_link_libraries(test_${name} PRIVATE degraded_core)
         add_test(NAME ${name} COMMAND test_${name})
     endforeach()
+    target_include_directories(test_frontend PRIVATE src)
+    target_include_directories(test_patch PRIVATE src)
     target_include_directories(test_bridge PRIVATE src)
     target_include_directories(test_clock PRIVATE src)
     if(DG_BUILD_CLI)
@@ -94,6 +96,8 @@ if(BUILD_TESTING)
             message(FATAL_ERROR "PAL reference tests need NumPy and Pillow in ${Python3_EXECUTABLE}. "
                 "Install experiments/pal/requirements.txt or set -DPython3_EXECUTABLE=/path/to/python.")
         endif()
+        add_test(NAME frontend_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/frontend.py $<TARGET_FILE:degraded>)
         add_test(NAME bridge_reference COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge.py $<TARGET_FILE:test_bridge> $<TARGET_FILE:degraded>)
         add_test(NAME clock_reference COMMAND ${Python3_EXECUTABLE}

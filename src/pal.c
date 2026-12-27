@@ -1,5 +1,6 @@
 #include "degraded/pal.h"
 #include "pal625.h"
+#include "frontend.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -340,7 +341,7 @@ static void decode_line(dg_pal_receiver *r) {
     }
 }
 
-bool dg_pal_decode(dg_pal_receiver *r,const double *video,const double *sync,
+static bool decode(dg_pal_receiver *r,pal_input *front,const double *video,const double *sync,
                    size_t count,dg_pal_sink sink,void *context) {
     if (!r || !sink || (count && (!video || !sync)) ||
         count>UINT64_MAX-r->clock.n || count>SIZE_MAX/sizeof(double)) return false;
@@ -352,7 +353,14 @@ bool dg_pal_decode(dg_pal_receiver *r,const double *video,const double *sync,
         bool low=sync[i]<-0.15;
         if (r->pll) {
             pal_pll *p=&r->clock.loop;
-            if (low!=r->clock.low) {
+            if (front) {
+                pal_pulse event;
+                if (pal_input_sample(front,video[i],sync[i],&r->ring[n%RING],&event)) {
+                    if (front->report && !front->report(front->context,&event)) return false;
+                    double delay=front->measured_delay ? front->branch_delay : r->sync_delay;
+                    pal_pll_pulse(p,event.fall-delay,event.rise-event.fall);
+                }
+            } else if (low!=r->clock.low) {
                 double crossing=n+.5-(sync[i]+.15)/(sync[i]-r->clock.last_sync);
                 if (low) r->clock.fall_time=crossing;
                 else pal_pll_pulse(p,r->clock.fall_time-r->sync_delay,crossing-r->clock.fall_time);
@@ -388,4 +396,29 @@ bool dg_pal_decode(dg_pal_receiver *r,const double *video,const double *sync,
         }
     }
     return true;
+}
+
+bool dg_pal_decode(dg_pal_receiver *r,const double *video,const double *sync,
+                   size_t count,dg_pal_sink sink,void *context) {
+    return decode(r,NULL,video,sync,count,sink,context);
+}
+
+bool pal625_receive(dg_pal_receiver *r,pal_input *front,const double *video,const double *sync,
+                    size_t count,dg_pal_sink sink,void *context) {
+    if (!r || !r->pll || !front || !sink || (count && (!video || !sync))) return false;
+    if (!count) return true;
+    if (!front->ready) {
+        size_t n=PAL_SEARCH_SAMPLES-front->buffered;
+        if (n>count) n=count;
+        memcpy(front->video+front->buffered,video,n*sizeof(double));
+        memcpy(front->sync+front->buffered,sync,n*sizeof(double));
+        front->buffered+=(unsigned)n;
+        if (front->buffered<PAL_SEARCH_SAMPLES) return true;
+        pal_input_acquire(front);
+        if (!decode(r,front,front->video,front->sync,front->buffered,sink,context)) return false;
+        video+=n;
+        sync+=n;
+        count-=n;
+    }
+    return decode(r,front,video,sync,count,sink,context);
 }

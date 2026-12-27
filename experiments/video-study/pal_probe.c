@@ -1,5 +1,5 @@
 // Standalone diagnostic. Read the receiver's Y' before RGB conversion without
-// changing the public API. Link pal625.c, pal_pll.c and timebase.c.
+// changing the public API. Link pal625.c, pal_pll.c, frontend.c and timebase.c.
 #include <stdio.h>
 #include "pal.c"
 
