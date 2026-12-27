@@ -7,7 +7,8 @@ enum { CCD_COLS=500, CCD_ROWS=DG_PAL_ROWS };
 typedef double sensor_plane[CCD_ROWS][CCD_COLS][3];
 
 typedef struct {
-    bool camcorder,lens,linear,projected;
+    bool camcorder,lens,linear,projected,sensor_only;
+    struct camera_log *log;
     double smear,focus_m,f_number,shutter_ms,fps,gain;
     unsigned source_height;
     double sensor_noise,drift,lag;

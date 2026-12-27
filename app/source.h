@@ -5,6 +5,19 @@
 #include "timebase.h"
 #include "sampling.h"
 
+typedef struct {
+    double charge,peak,smear,meter,gain[3],code;
+    double start_ms,end_ms,read_ms;
+    size_t first,last;
+} camera_field;
+
+typedef struct camera_log {
+    camera_field *fields;
+    size_t count;
+} camera_log;
+
+bool write_camera_log(const char *path,const camera_settings *settings);
+
 typedef enum { SCENE_LINES, SCENE_50I, SCENE_25P, SCENE_BLACK, SCENE_IMAGE, SCENE_REPLAY,
                SCENE_VIDEO, SCENE_TAPE } scene625;
 double *video625(const char *path,unsigned width,unsigned height,const camera_settings *settings,

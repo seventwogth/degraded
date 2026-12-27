@@ -5,6 +5,7 @@
 #include "source.h"
 #include "samples.h"
 #include "sampling_clock.h"
+#include "bridge.h"
 #include "raster.h"
 
 #include <errno.h>
@@ -38,7 +39,7 @@ typedef struct {
     dg_node wire;
     bool loaded,no_title,preview,crt_video,flywheel,pll;
     double tx_ppm,adc_ppm,fsc_ppm,rx_ppm,v_ppm,colour_ppm;
-    bool fsc_set;
+    bool fsc_set,sinc,camera_log;
     const char *mix_path;
     bool mix_rgb, mix_control;
     double b_ppm,b_offset_ms;
@@ -65,6 +66,7 @@ static void usage(FILE *f) {
           "         [--cvbs cut START_MS LENGTH_MS] [--cvbs window START_MS LENGTH_MS]\n"
           "         [--cvbs feedback DELAY_US GAIN] [--cvbs unsync START_MS LENGTH_MS]\n"
           "         [--pll] [--tx-ppm N] [--rx-ppm N] (PAL-03, -2000..2000, implies PLL)\n"
+          "         [--resampler cubic|sinc] (PAL-03, default cubic, sinc on single source)\n"
           "         [--adc-ppm N] [--fsc-ppm N] (RX sample clock, TX carrier follows TX by default)\n"
           "         [--v-ppm N] [--colour-ppm N] (field +/-20000, colour +/-2000)\n"
           "         [--mix-b B.f32 | --mix-rgb B.rgb] [--b-ppm N] [--b-offset-ms MS]\n"
@@ -83,13 +85,14 @@ static void usage(FILE *f) {
           "         [--raster-out FILE] (internal PAL field stream instead of diagnostic files)\n"
           "         [--frames N] (limit video to N complete PAL frames)\n"
           "         [--input-size WIDTH HEIGHT] (video)\n"
+          "         [--camera-log] [--sensor-only] (video, sensor without optical blur)\n"
           "         [--lens [--focus-m M] [--f-number N] [--shutter-ms MS] [--gain G]]\n"
           "         [--depth FILE [--depth-near-m M] [--depth-far-m M] [--focus-track FILE]]\n"
           "         Depth: video with --lens, native uint16le inverse depth, focus in metres per frame.\n"
           "         [--source-height N] [--sensor-noise N] [--drift N] [--lag FRACTION]\n"
           "         [--detail-h G] [--detail-v G] [--detail-radius N] (lens, gains 0..1, radius 1..12)\n"
           "         [--camera-seed N] [--device-seed N]\n"
-          "         [--input-fps FPS] [--linear-rgb [--projected]] (video with --lens)\n", f);
+          "         [--input-fps FPS] [--linear-rgb [--projected]] (lens video or 50 fps direct RGB24)\n", f);
     fputs("Lens: image or video, includes camera. Defaults: focus 3 m, f/2, 20 ms, auto gain.\n"
           "      Sample 1248x256 before optics. --source-height 0 keeps native, 1..576 sets rows.\n"
           "      Noise and drift 0..3, lag 0..0.95.\n"
@@ -196,6 +199,11 @@ static bool parse(options *o,int argc,char **argv) {
         if (!strcmp(key,"--crt-video")) { o->crt_video=o->preview=true; continue; }
         if (!strcmp(key,"--display")) { o->preview=true; continue; }
         if (!strcmp(key,"--camcorder")) { o->camera.camcorder=true; continue; }
+        if (!strcmp(key,"--camera-log")) { o->camera_log=true; continue; }
+        if (!strcmp(key,"--sensor-only")) {
+            o->camera.sensor_only=o->camera.lens=o->camera.camcorder=true;
+            continue;
+        }
         if (!strcmp(key,"--lens")) { o->camera.lens=true; o->camera.camcorder=true; continue; }
         if (!strcmp(key,"--linear-rgb")) { o->camera.linear=true; continue; }
         if (!strcmp(key,"--projected")) { o->camera.projected=true; continue; }
@@ -203,6 +211,11 @@ static bool parse(options *o,int argc,char **argv) {
         if (++i==argc || !*argv[i]) return false;
         const char *arg=argv[i];
         if (!strcmp(key,"--out")) o->out=arg;
+        else if (!strcmp(key,"--resampler")) {
+            if (strcmp(arg,"cubic") && strcmp(arg,"sinc")) return false;
+            o->sinc=!strcmp(arg,"sinc");
+            o->pll=true;
+        }
         else if (!strcmp(key,"--raster-out")) o->raster=arg;
         else if (!strcmp(key,"--input")) o->input=arg;
         else if (!strcmp(key,"--image")) o->image=arg;
@@ -370,6 +383,9 @@ static bool parse(options *o,int argc,char **argv) {
         } else return false;
     }
     camera_settings *cam=&o->camera;
+    if (o->camera_log && (!cam->lens || o->scene!=SCENE_VIDEO || o->raster)) return false;
+    if (cam->sensor_only && (cam->projected || cam->depth || cam->focus_m || cam->f_number ||
+                             o->scene!=SCENE_VIDEO)) return false;
     if (cam->depth) {
         if (o->scene!=SCENE_VIDEO || !cam->lens || cam->projected ||
             (cam->focus_track && cam->focus_m) || (height_set && cam->source_height)) return false;
@@ -381,7 +397,8 @@ static bool parse(options *o,int argc,char **argv) {
     if (o->raster && (!o->scene || o->preview)) return false;
     if (cam->projected && (!cam->linear || cam->focus_m)) return false;
     if ((cam->linear || cam->fps || o->frames) && o->scene!=SCENE_VIDEO) return false;
-    if (!cam->lens && (cam->linear || cam->fps || cam->gain || cam->focus_m ||
+    bool direct50=!cam->camcorder && cam->fps==50;
+    if (!cam->lens && (cam->linear || (cam->fps && !direct50) || cam->gain || cam->focus_m ||
                        cam->f_number || cam->shutter_ms ||
                        o->camera_seed_set || o->sensor_controls)) return false;
     if (!o->camera_seed_set) cam->camera_seed=o->seed;
@@ -399,6 +416,10 @@ static bool parse(options *o,int argc,char **argv) {
     if ((o->vhs_save || o->scene==SCENE_TAPE) && !o->vhs.profile) o->vhs.profile=DG_VHS_SP;
     if (o->fsc_set && (o->scene==SCENE_REPLAY || o->vhs.profile)) {
         fputs("--fsc-ppm requires a generated PAL source without VHS.\n",stderr);
+        return false;
+    }
+    if (o->sinc && o->mix_path) {
+        fputs("--resampler sinc currently requires a single source.\n",stderr);
         return false;
     }
     if (o->mix_control && !o->mix_path) return false;
@@ -544,7 +565,15 @@ static bool render(const options *o,const double *source,size_t length,result *r
     dg_pal_receiver *rx=dg_pal_receiver_create(lag);
     double *block=malloc(4*o->block*sizeof(*block));
     bool ok=false;
+    dg_bridge *bridge=NULL;
+    size_t consumed=0;
     if (!rx || !block) goto done;
+    if (o->sinc && resample) {
+        uint64_t den=tx_clock.denominator;
+        uint64_t step=tx_clock.step.tick*den+tx_clock.step.remainder;
+        bridge=dg_bridge_create(step,den,0,step,0);
+        if (!bridge) goto done;
+    }
     if (o->mix_path) {
         camera_settings direct={.fps=25};
         second=o->mix_rgb ? video625(o->mix_path,768,576,&direct,0,&b.count,NULL) :
@@ -581,9 +610,17 @@ static bool render(const options *o,const double *source,size_t length,result *r
         bool omit=(o->scene && o->drop_count) || o->omit_h.end || o->omit_v.end || o->omit_burst.end;
         if (resample || omit || second) {
             double *tx=block+3*o->block;
-            for (size_t i=0;i<n;++i) {
+            if (bridge) {
+                dg_transfer r;
+                if (!dg_bridge_process(bridge,source+consumed,length-consumed,true,tx,n,&r)) goto done;
+                consumed+=r.consumed;
+                if (r.produced<n && !r.finished) goto done;
+                // The offline capture window is fixed in ADC ticks.
+                for (size_t i=r.produced;i<n;++i) tx[i]=0;
+            }
+            for (size_t i=0;(!bridge || omit) && i<n;++i) {
                 uint64_t tick=resample ? tx_clock.now.tick : start+i;
-                tx[i]=resample ? dg_voltage_fraction(source,length,tick,dg_clock_phase(&tx_clock)) : input[i];
+                if (!bridge) tx[i]=resample ? dg_voltage_fraction(source,length,tick,dg_clock_phase(&tx_clock)) : input[i];
                 if (omit && omit_reference(o,start+i,tick)) tx[i]=0;
                 if (resample && !dg_clock_advance(&tx_clock,1)) goto done;
             }
@@ -601,6 +638,7 @@ static bool render(const options *o,const double *source,size_t length,result *r
     }
     ok=true;
 done:
+    dg_bridge_destroy(bridge);
     free(second);
     free(block);
     dg_pal_receiver_destroy(rx);
@@ -691,9 +729,9 @@ static bool save(const options *o,const double *source,size_t length,const resul
     int created=mkdir(o->out,0777);
 #endif
     if (created!=0 && errno!=EEXIST) { perror(o->out); return false; }
-    enum { IMAGE, LINES, SAMPLES, PLOT, SIGNAL, FIELDS, PLAYBACK, TRACE, FILE_COUNT };
+    enum { IMAGE, LINES, SAMPLES, PLOT, SIGNAL, FIELDS, PLAYBACK, TRACE, CAMERA, FILE_COUNT };
     const char *files[FILE_COUNT]={"decoded.png","lines.csv","scope.csv","scope.svg","cvbs.f32","fields.png",
-                                   "playback.f32","vhs.csv"};
+                                   "playback.f32","vhs.csv","camera.csv"};
     char paths[FILE_COUNT+DISPLAY_COUNT][4096];
     file_id input;
     const char *original=o->input ? o->input : o->image;
@@ -701,6 +739,7 @@ static bool save(const options *o,const double *source,size_t length,const resul
     if (original && !identify(original,&input)) { perror(original); return false; }
     int total=FILE_COUNT+(o->preview ? DISPLAY_COUNT : 0);
     for (int i=0;i<total;++i) {
+        if (i==CAMERA && !o->camera_log) continue;
         if (i==FILE_COUNT+CRT_VIDEO && !o->crt_video) continue;
         if ((i==TRACE || i==PLAYBACK) && !res->playback) continue;
         if ((i==SIGNAL && !generated) || (i==FIELDS && !res->fields)) continue;
@@ -749,7 +788,8 @@ static bool save(const options *o,const double *source,size_t length,const resul
     const double *video=res->playback ? res->playback : source;
     if (res->playback && (!write_signal(paths[PLAYBACK],video,length) ||
                           !write_trace(paths[TRACE],res,o->vhs.chroma_2h,o->vhs.truth))) return false;
-    return write_lines(paths[LINES],res,o)
+    return (!o->camera_log || write_camera_log(paths[CAMERA],&o->camera))
+        && write_lines(paths[LINES],res,o)
         && write_scope_csv(paths[SAMPLES],video,count,&res->capture)
         && write_scope_svg(paths[PLOT],video,count,&res->capture)
         && (!generated || write_signal(paths[SIGNAL],source,length));
@@ -767,6 +807,8 @@ int main(int argc,char **argv) {
     int status=1;
     if (!opts.edits || !opts.points || !opts.channel) goto cleanup;
     if (!parse(&opts,argc,argv)) { usage(stderr); status=2; goto cleanup; }
+    camera_log log={0};
+    if (opts.camera_log) opts.camera.log=&log;
     struct stat file;
     if (opts.vhs_save && stat(opts.vhs_save,&file)==0) {
         fprintf(stderr,"VHS image already exists: %s\n",opts.vhs_save);
@@ -855,6 +897,7 @@ int main(int argc,char **argv) {
     }
 done:
     dg_vhs_destroy(tape);
+    free(log.fields);
     free(res.trace);
     free(res.playback);
     free(res.lines);

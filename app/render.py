@@ -89,7 +89,8 @@ def select_take(a):
 
 def probe(path):
     raw = subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v:0',
-        '-show_entries', 'stream=width,height,avg_frame_rate,r_frame_rate,color_transfer:stream_side_data=rotation',
+        '-show_entries', 'stream=width,height,avg_frame_rate,r_frame_rate,color_transfer,'
+                         'color_space,color_range,pix_fmt,field_order:stream_side_data=rotation',
         '-of', 'json', path])
     streams = json.loads(raw)['streams']
     if not streams:
@@ -137,6 +138,51 @@ def decode(paths, dest, size, linear, filters, limit, start):
                     raise ValueError(f'FFmpeg failed to decode {path}')
 
 
+def video_filters(info, args):
+    order = args.field_order
+    if order == 'auto':
+        # A container's storage order can differ from the decoded picture.
+        # Trust the actual frame flags and let separatefields honour them.
+        data = subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v:0',
+            '-read_intervals', '%+#8', '-show_entries', 'frame=interlaced_frame,top_field_first',
+            '-of', 'json', args.input])
+        frames = json.loads(data).get('frames', [])
+        modes = {('tff' if f.get('top_field_first') else 'bff') if f.get('interlaced_frame')
+                 else 'progressive' for f in frames}
+        if len(modes)>1:
+            raise ValueError('mixed field orders, specify --field-order')
+        if not modes and info.get('field_order') in ('tt','tb','bb','bt'):
+            raise ValueError('cannot identify decoded field order, specify --field-order')
+        order = next(iter(modes), 'progressive')
+    filters = []
+    matrix, levels = info.get('color_space'), info.get('color_range')
+    if info.get('pix_fmt', '').startswith(('yuv', 'nv', 'p0')):
+        matrices = {'bt709':'bt709', 'bt470bg':'bt601', 'smpte170m':'bt601',
+                    'bt2020nc':'bt2020', 'smpte240m':'smpte240m'}
+        if matrix not in (None, 'unknown', *matrices) or levels not in (None, 'unknown', 'tv', 'pc'):
+            raise ValueError(f'unsupported video matrix or range: {matrix}, {levels}')
+        # Honour explicit YUV tags, leave untagged sources to FFmpeg.
+        if matrix in matrices or levels in ('tv', 'pc') or order != 'progressive':
+            opts = ['out_range=pc']
+            if matrix in matrices:
+                opts.append('in_color_matrix='+matrices[matrix])
+            if levels in ('tv', 'pc'):
+                opts.append('in_range='+levels)
+            if order != 'progressive':
+                opts.append('interl=1')
+            filters += ['scale='+':'.join(opts), 'format=rgb24']
+    if order != 'progressive':
+        if (info['height'] % 2 or args.depth or args.input_fps or
+                info.get('avg_frame_rate') != '25/1' or
+                any(int(d.get('rotation', 0)) for d in info.get('side_data_list', []))):
+            raise ValueError('interlaced input requires unrotated 25 fps, even height, no depth or fps override')
+        # Repeat rows within a field. Never borrow a different motion phase.
+        if args.field_order != 'auto':
+            filters.append('setfield='+order)
+        filters += ['separatefields', 'scale=iw:2*ih:flags=neighbor']
+    return order, filters
+
+
 def prepare(args, tmp):
     path = args.input.resolve()
     ext = path.suffix.lower()
@@ -144,6 +190,7 @@ def prepare(args, tmp):
     directory = path.is_dir()
     still = not directory and ext in STILLS
     raw = not directory and ext in ('.f32', '.rgb')
+    args.source_info = {}
     if not raw and (args.input_size or args.linear_rgb):
         raise ValueError('--input-size and --linear-rgb apply to raw RGB files')
     if args.start and (raw or directory or still):
@@ -181,7 +228,16 @@ def prepare(args, tmp):
         size = s['width'], s['height']
         transfer = s.get('color_transfer')
         linear = directory or ext in ('.exr', '.hdr') or transfer in ('linear','smpte2084','arib-std-b67')
-        filters = []
+        order, filters = 'progressive', []
+        if args.media:
+            args.source_info = {k: s.get(k) for k in ('color_space','color_range','color_transfer',
+                                                      'field_order','pix_fmt','avg_frame_rate')}
+            if linear:
+                if args.field_order in ('tff','bff') or s.get('field_order') in ('tt','tb','bb','bt'):
+                    raise ValueError('interlaced linear/HDR input is unsupported')
+            else:
+                order, filters = video_filters(s, args)
+            args.source_info['display_order'] = order
         if transfer in ('smpte2084', 'arib-std-b67'):
             filters.append('zscale=transfer=linear:primaries=bt709:npl=100,format=gbrpf32le')
         if directory:
@@ -191,6 +247,8 @@ def prepare(args, tmp):
             still = len(paths) == 1
         elif still:
             fps = 25
+        elif order != 'progressive':
+            fps = 50
         elif args.depth and args.input_fps:
             fps = args.input_fps
             filters.append(f'fps={fps}:start_time=0')
@@ -208,6 +266,11 @@ def prepare(args, tmp):
         decode(paths, dest, size, linear, filters, limit, args.start)
 
     camera = args.camera or ('projected' if linear and (directory or raw or ext=='.exr') else 'lens')
+    args.source_info.update(camera=camera, input_fps=fps,
+                            samples='linear_f32' if linear else 'rgb24_gamma22',
+                            width=size[0], height=size[1])
+    if camera == 'sensor' and args.f_number is not None:
+        raise ValueError('--f-number requires optics')
     if camera == 'projected' and not linear:
         raise ValueError('projected input requires linear light')
     if camera == 'projected' and size[0]*3 != size[1]*4:
@@ -250,6 +313,8 @@ def prepare(args, tmp):
                         raise ValueError('invalid scene light')
                     np.rint(np.minimum(rgb, 1)**(1/2.2)*255).astype(np.uint8).tofile(f)
         # Only convert time here. C samples the full-size frame just like a PNG.
+        if fps == 50:
+            return ['video', '--input', dest, '--input-size', *map(str, size), '--input-fps', '50']
         if fps != 25:
             direct = tmp/'direct.rgb'
             subprocess.run([*FFMPEG, '-f', 'rawvideo', '-pixel_format', 'rgb24',
@@ -257,7 +322,10 @@ def prepare(args, tmp):
                             '-vf', 'fps=25', '-pix_fmt', 'rgb24', '-f', 'rawvideo', direct], check=True)
             dest = direct
         return ['video', '--input', dest, '--input-size', *map(str, size)]
-    flags = ['video', '--input', dest, '--lens', '--input-size', *map(str, size), '--input-fps', str(fps)]
+    optics = '--sensor-only' if camera == 'sensor' else '--lens'
+    flags = ['video', '--input', dest, optics, '--input-size', *map(str, size), '--input-fps', str(fps)]
+    if args.keep and not args.monitor:
+        flags.append('--camera-log')
     if args.depth:
         depth = args.depth
         stride = size[0]*size[1]*2
@@ -396,14 +464,16 @@ def main():
     p = ArgumentParser(description=__doc__)
     p.add_argument('input', type=Path, help='image, video, EXR folder, linear .f32, RGB24 .rgb or VHS .dgv')
     p.add_argument('output', type=Path, help='MP4 or final PNG')
-    p.add_argument('--exe', type=Path, default=ROOT/'build/degraded')
+    p.add_argument('--exe', type=Path, default=ROOT/'build'/('degraded.exe' if sys.platform=='win32' else 'degraded'))
     p.add_argument('--keep', type=Path, help='save diagnostics and signals to a new folder')
     p.add_argument('--seconds', type=float, help='limit the clip or hold a still')
     p.add_argument('--start', type=float, default=0, help='video start time in seconds')
     p.add_argument('--linear-rgb', action='store_true', help='interpret .rgb as linear float32 LE')
     p.add_argument('--input-fps', type=float)
     p.add_argument('--input-size', type=int, nargs=2)
-    p.add_argument('--camera', choices=['lens','projected','off'])
+    p.add_argument('--camera', choices=['lens','projected','sensor','off'])
+    p.add_argument('--field-order', choices=['auto','progressive','tff','bff'], default='auto',
+                   help='video display order (auto uses decoded field flags)')
     p.add_argument('--depth', type=Path, help='uint16le inverse depth per frame, white is near')
     p.add_argument('--depth-near-m', type=float, help='virtual distance for white (default 0.1)')
     p.add_argument('--depth-far-m', type=float, help='virtual distance for black (default 12)')
@@ -445,6 +515,7 @@ def main():
     p.add_argument('--b-offset-ms', type=float, help='B phase advance in ms, negative delays it')
     p.add_argument('--mix-point', type=float, action='append', nargs=2, metavar=('MS','B_GAIN'),
                    help='linear voltage crossfade, ordered points, 0=A and 1=B')
+    p.add_argument('--resampler', choices=('cubic','sinc'), help='TX to ADC interpolation (default cubic)')
     p.add_argument('--tx-ppm', type=float, help='transmitter clock offset in ppm, enables PLL')
     p.add_argument('--adc-ppm', type=float, help='receiver sample clock offset in ppm, enables PLL')
     p.add_argument('--fsc-ppm', type=float, help='TX carrier offset in ppm (default follows TX clock)')
@@ -491,6 +562,10 @@ def main():
         p.error('B controls require --mix-b')
     clocks = ('tx_ppm', 'adc_ppm', 'fsc_ppm', 'rx_ppm', 'v_ppm', 'colour_ppm')
     intervals = ('omit_h', 'omit_v', 'omit_burst')
+    if a.resampler:
+        if a.resampler == 'sinc' and a.mix_b:
+            p.error('--resampler sinc requires a single source')
+        a.pll = True
     for name in clocks:
         ppm = getattr(a, name)
         limit = 20000 if name == 'v_ppm' else 2000
@@ -507,6 +582,9 @@ def main():
     a.media = a.input.is_file() and a.input.suffix.lower() not in STILLS | {'.f32','.rgb','.dgv'}
     manual = any(k is not None for k in (a.feedback, a.zoom, a.rotation, a.input_light, a.feedback_black, a.view))
     monitor = manual or a.delay_fields is not None
+    if a.field_order != 'auto' and (not a.media or a.showcase):
+        p.error('--field-order needs a regular video input')
+    a.monitor = monitor
     if a.showcase:
         if not a.media or not a.seconds or a.output.suffix.lower() != '.mp4':
             p.error('--showcase requires a video, --seconds and MP4 output')
@@ -658,6 +736,8 @@ def main():
                 flags.append('--chroma-2h')
         if a.pll:
             flags.append('--pll')
+            if a.resampler:
+                flags += ['--resampler', a.resampler]
             for name in clocks:
                 if getattr(a,name) is not None:
                     flags += ['--'+name.replace('_','-'), str(getattr(a,name))]
@@ -682,7 +762,7 @@ def main():
             if a.cvbs:
                 settings['cvbs'] = a.cvbs
             if a.pll:
-                settings.update(pll=True, **{k: getattr(a,k) or 0 for k in clocks})
+                settings.update(pll=True, resampler=a.resampler or "cubic", **{k: getattr(a,k) or 0 for k in clocks})
                 if a.fsc_ppm is None:
                     settings['fsc_ppm'] = settings['tx_ppm']
                 settings.update({k: getattr(a,k) for k in intervals if getattr(a,k)})
@@ -691,7 +771,8 @@ def main():
                 if a.edits:
                     settings['vhs_edits'] = a.edits
             else:
-                settings.update({k: getattr(a,k) or 0 for k in DEGRADED}, dropouts=a.dropouts)
+                settings.update({k: getattr(a,k) or 0 for k in DEGRADED}, dropouts=a.dropouts,
+                                source=a.source_info)
             if not from_tape and a.camera != 'off':
                 if a.depth:
                     settings.update(depth=str(a.depth), depth_near_m=a.depth_near_m,

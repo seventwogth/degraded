@@ -1,12 +1,13 @@
 #include "source.h"
 #include "pal625.h"
 
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-// The direct path shares one 25p image between fields. The lens path
+// Direct RGB24 uses one 25p image per pair or one 50p image per field. The lens path
 // accumulates light over a separate shutter interval for each PAL field.
 enum { ROWS=CCD_ROWS, SITES=CCD_COLS, FRAME=625*DG_PAL_H };
 
@@ -16,6 +17,7 @@ typedef struct {
 
 typedef struct {
     double linear[256],exposure;
+    camera_field *record;
     sensor_plane charge;
     double halo[ROWS][SITES],column[SITES];
     lens *optics;
@@ -134,6 +136,7 @@ static void readout(camera *cam,const camera_settings *s) {
             const double *p=cam->charge[y][x];
             double light=.299*p[0]+.587*p[1]+.114*p[2];
             sum+=light;
+            if (cam->record && light>cam->record->peak) cam->record->peak=light;
             // Estimate excess illumination from highlights in a clipped source.
             double hot=fmax(0,(light-.70)/.30);
             double excess=hot>1 ? 2*hot-1 : hot*hot;
@@ -147,6 +150,11 @@ static void readout(camera *cam,const camera_settings *s) {
         for (int y=0;y<ROWS;++y) column[y]=cam->halo[y][x];
         diffuse(column,ROWS);
         for (int y=0;y<ROWS;++y) cam->halo[y][x]=column[y];
+    }
+    if (cam->record) {
+        cam->record->charge=sum/(ROWS*SITES);
+        for (int x=0;x<SITES;++x)
+            cam->record->smear=fmax(cam->record->smear,cam->column[x]);
     }
     // One-pole metering with faster closing than opening. Update in stops.
     if (s->gain) { cam->exposure=s->gain; return; }
@@ -320,9 +328,33 @@ static bool open_depth(sequence *seq,const camera_settings *s) {
 
 // A frame emits constant radiance until the next one. Project it only
 // once even if two shutter windows overlap the same source interval.
+bool write_camera_log(const char *path,const camera_settings *s) {
+    FILE *f=fopen(path,"w");
+    if (!f) { perror(path); return false; }
+    bool ok=fputs("field,first_frame,last_frame,start_ms,end_ms,readout_ms,first_line_pts_ms,"
+                  "gain,gain_r,gain_g,gain_b,charge,peak_charge,peak_smear,mean_code,input,optics\n",f)>=0;
+    for (size_t i=0;ok && i<s->log->count;++i) {
+        const camera_field *r=&s->log->fields[i];
+        // Global transfer at shutter close. PAL PTS is relative to the
+        // first captured field, independent of offline processing latency.
+        ok=fprintf(f,"%"PRIu64",%"PRIu64",%"PRIu64",%.12g,%.12g,%.12g,%.12g,%.12g,%.12g,%.12g,%.12g,"
+                   "%.12g,%.12g,%.12g,%.12g,%s,%s\n",(uint64_t)i,(uint64_t)r->first,(uint64_t)r->last,r->start_ms,r->end_ms,
+                   r->end_ms,r->read_ms,r->meter,r->gain[0],r->gain[1],r->gain[2],
+                   r->charge,r->peak,r->smear,r->code,s->linear ? "linear" : "rgb24_gamma22",
+                   s->sensor_only ? "off" : s->projected ? "projected" : s->depth ? "depth" : "lens")>=0;
+    }
+    return fclose(f)==0 && ok;
+}
+
 static bool field_exposure(camera *cam,sequence *seq,size_t field,const camera_settings *s) {
     double start=field*s->fps/50;
     double end=s->shutter_ms==20 ? (field+1)*s->fps/50 : start+s->shutter_ms*s->fps/1000;
+    if (s->log) {
+        cam->record=&s->log->fields[field];
+        cam->record->start_ms=field*20.;
+        cam->record->end_ms=field*20.+s->shutter_ms;
+        cam->record->first=(size_t)start;
+    }
     // Start with a settled sensor. Retain charge across fields, never noise
     // from the downstream readout. A static light keeps its original level.
     double lag=field ? s->lag : 0;
@@ -351,10 +383,12 @@ static bool field_exposure(camera *cam,sequence *seq,size_t field,const camera_s
                 return false;
             }
         }
+        if (cam->record) cam->record->last=(size_t)i;
         double overlap_frames=fmin(end,i+1)-fmax(start,i);
         accumulate(cam,(1-lag)*overlap_frames*50/s->fps);
     }
     readout(cam,s);
+    if (cam->record) cam->record->meter=cam->exposure;
     return true;
 }
 
@@ -379,6 +413,11 @@ double *video625(const char *path,unsigned width,unsigned height,const camera_se
     *length=(size_t)frames*FRAME;
     seq.depth_bytes=(size_t)width*height*2;
     if (s->depth && !open_depth(&seq,s)) { close_sequence(&seq); return NULL; }
+    if (s->log) {
+        s->log->count=*length/DG_PAL_FIELD;
+        s->log->fields=calloc(s->log->count,sizeof(camera_field));
+        if (!s->log->fields) { close_sequence(&seq); return NULL; }
+    }
     dg_pal_encoder *enc=dg_pal_encoder_create();
     if (enc && carrier) pal625_carrier(enc,carrier);
     camera *cam=s->camcorder ? camera_create(width,height,s) : NULL;
@@ -396,11 +435,25 @@ double *video625(const char *path,unsigned width,unsigned height,const camera_se
             double rgb[DG_PAL_RGB];
             int row=dg_pal625_row(n/DG_PAL_H);
             // Rows 0 and 1 begin the first and second active fields.
+            if (!cam && s->fps==50 && row==1 &&
+                fread(seq.pixels,1,seq.bytes,seq.file)!=seq.bytes) goto error;
             if (s->lens && (row==0 || row==1) &&
                 !field_exposure(cam,&seq,2*(start/FRAME)+row,s)) goto error;
             if (row>=0) {
                 if (cam) scan(cam,row,rgb);
                 else image_row(seq.pixels,width,height,source_row(row),rgb);
+                if (s->log) {
+                    camera_field *r=cam->record;
+                    if (row<2) {
+                        // PAL timeline, first active row of this exposure.
+                        r->read_ms=n/(DG_PAL_RATE/1000.);
+                        memcpy(r->gain,cam->gain,sizeof r->gain);
+                    }
+                    double sum=0;
+                    for (int i=0;i<DG_PAL_RGB;i+=3)
+                        sum+=.299*rgb[i]+.587*rgb[i+1]+.114*rgb[i+2];
+                    r->code+=sum/(DG_PAL_WIDTH*(ROWS/2));
+                }
             }
             dg_pal625_encode(enc,n/DG_PAL_H,row<0 ? NULL : rgb,signal+n);
             for (int i=0;i<DG_PAL_H;++i) signal[n+i]=(float)signal[n+i];

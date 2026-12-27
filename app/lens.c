@@ -30,7 +30,7 @@ struct lens {
     projection core[3],veil;
     sample_point *x,*y;
     unsigned width,height,input_w,input_h;
-    bool linear;
+    bool linear,sensor_only;
     double lut[256],transmission[CCD_ROWS][CCD_COLS];
     double *source,*horizontal;
     double scattered[VEIL_H][VEIL_W];
@@ -41,6 +41,7 @@ struct lens {
 // Primitive of the normal CDF. Differences integrate the PSF over the
 // finite photosite as well as the full area of every source pixel.
 static double primitive(double x,double sigma) {
+    if (!sigma) return fmax(0,x); // Ideal aperture, no optical blur.
     double u=x/sigma;
     return .5*x*erfc(-u*.7071067811865475)+.3989422804014327*sigma*exp(-.5*u*u);
 }
@@ -140,6 +141,14 @@ lens *lens_create(unsigned width,unsigned height,const camera_settings *s) {
     if (!l->source || !l->horizontal) goto fail;
     for (int i=0;i<256;++i) l->lut[i]=pow(i/255.,2.2);
 
+    if (s->sensor_only) {
+        // Keep the finite photosite area. Bypass the lens PSF, scatter,
+        // magnification and falloff, including at the edges of the frame.
+        l->sensor_only=true;
+        for (int c=0;c<3;++c)
+            if (!prepare(l->core+c,l,CCD_COLS,CCD_ROWS,dx,dy,0)) goto fail;
+        return l;
+    }
     double focus=1000*s->focus_m, n=s->f_number;
     if (s->depth) {
         if (s->projected || s->source_height || !(s->depth_near_m>=.1 &&
@@ -251,13 +260,16 @@ static bool project(lens *l,const uint8_t *pixels,sensor_plane light) {
                 l->source[j*l->width+i]=l->linear ? v : pow(v/255,2.2);
             }
         }
-        horizontal(l,&l->veil);
-        for (int y=0;y<VEIL_H;++y) vertical(l,&l->veil,y,l->scattered[y]);
+        if (!l->sensor_only) {
+            horizontal(l,&l->veil);
+            for (int y=0;y<VEIL_H;++y) vertical(l,&l->veil,y,l->scattered[y]);
+        }
         horizontal(l,l->core+c);
         for (int y=0;y<CCD_ROWS;++y) {
             double row[CCD_COLS];
             vertical(l,l->core+c,y,row);
             for (int x=0;x<CCD_COLS;++x) {
+                if (l->sensor_only) { light[y][x][c]=row[x]; continue; }
                 double irradiance=.94*row[x]+.06*sample_veil(l,x,y);
                 light[y][x][c]=irradiance*l->transmission[y][x];
             }
