@@ -2,6 +2,9 @@
 #define DEGRADED_PAL625_INTERNAL_H
 
 #include "degraded/pal.h"
+#include "timebase.h"
+
+void pal625_carrier(dg_pal_encoder *encoder,const dg_clock *cycles_per_line);
 
 typedef struct {
     uint64_t origin, last;

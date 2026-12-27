@@ -39,10 +39,22 @@ static void filter(double *row,const double *h,double *scratch) {
     pal625_filter(row,h,scratch,RADIUS,false);
 }
 
-struct dg_pal_encoder { filters f; };
+struct dg_pal_encoder {
+    filters f;
+    dg_clock carrier;
+    double step;
+};
+
+void pal625_carrier(dg_pal_encoder *e,const dg_clock *cycles_per_line) {
+    e->carrier=*cycles_per_line;
+    e->step=2*pi*dg_clock_rate(&e->carrier)/H;
+    // Only the fractional cycles affect the start phase. With a step
+    // below one even the last uint64_t line index fits the accumulator.
+    e->carrier.step.tick=0;
+}
 
 dg_pal_encoder *dg_pal_encoder_create(void) {
-    dg_pal_encoder *e=malloc(sizeof(*e));
+    dg_pal_encoder *e=calloc(1,sizeof(*e));
     if (e) setup(&e->f);
     return e;
 }
@@ -54,11 +66,17 @@ void dg_pal_encode(dg_pal_encoder *e,uint64_t index,bool burst,
     // 283.7516 cycles/H. Both oscillator phase and PAL switch repeat after 2500 H.
     int base=(int)(index%DG_PAL_CYCLE)*H;
     int sign=index%2 ? -1 : 1;
+    double phase=0;
+    if (e->step) {
+        dg_clock carrier=e->carrier;
+        dg_clock_advance(&carrier,index);
+        phase=2*pi*dg_clock_phase(&carrier);
+    }
     memset(out,0,H*sizeof(double));
     for (int i=0;i<SYNC;++i) out[i]=-0.3;
     if (burst)
         for (int i=BURST;i<BURST_END;++i)
-            out[i]=0.15*sin(omega*(base+i)+sign*3*pi/4);
+            out[i]=0.15*sin((e->step ? phase+e->step*i : omega*(base+i))+sign*3*pi/4);
     if (!rgb) return;
     filters *f=&e->f;
     for (int i=0;i<W;++i) {
@@ -72,7 +90,7 @@ void dg_pal_encode(dg_pal_encoder *e,uint64_t index,bool burst,
     filter(f->u,f->chroma,f->scratch);
     filter(f->v,f->chroma,f->scratch);
     for (int i=0;i<W;++i) {
-        double p=omega*(base+ACTIVE+i);
+        double p=e->step ? phase+e->step*(ACTIVE+i) : omega*(base+ACTIVE+i);
         out[ACTIVE+i]=0.7*(f->y[i]+f->u[i]*sin(p)+sign*f->v[i]*cos(p));
     }
 }

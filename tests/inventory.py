@@ -5,13 +5,13 @@ from pathlib import Path
 import platform
 import subprocess
 
-CORE = """signal pal fields display tape head magnetic audio vhs_surface
+CORE = """clock signal pal fields display tape head magnetic audio vhs_surface
 scan copier nipkow xy""".split()
-FULL = CORE + """feedback lens render xy_reference nipkow_reference copier_reference
+FULL = CORE + """feedback lens render clock_reference xy_reference nipkow_reference copier_reference
 scan_reference pedal_reference tape_reference head_reference cassette_image audio_reference
 magnetic_reference pal_reference fields_reference vhs_geometry vhs_crosstalk vhs_comb
 vhs_detail vhs_overwrite vhs_image vhs_playback vhs_audit pal_vhs_bench video_input
-pal_presets av_pipeline media_pipeline camera_fields video_study""".split()
+pal_presets pal_continuous av_pipeline media_pipeline camera_fields video_study""".split()
 
 
 def version(*cmd):

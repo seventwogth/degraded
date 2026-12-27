@@ -29,7 +29,7 @@ python3 experiments/video-study/outlast.py build/outlast/outlast.mp4 degraded-ou
 [Результаты измерений](../../docs/research/visual/vhs-fields.md). Для теста полос нужны CLI, Python с NumPy и Pillow и [исходный PNG Harry Munday, 1112 × 624](https://commons.wikimedia.org/wiki/File:DdD-SMPTE-Colour-Bar-PAL-VHS-SP_-_2021.png). Сохраните его в `build/study/bars.png`. В примере переменная `EXE` указывает на собранный CLI. Работайте в новом каталоге, поскольку генератор и зонд не перезаписывают сигналы.
 
 ```sh
-cc -std=c17 -O2 -Iinclude -Isrc experiments/video-study/pal_probe.c src/pal625.c -lm -o build/study/pal_probe
+cc -std=c17 -O2 -Iinclude -Isrc experiments/video-study/pal_probe.c src/pal625.c src/pal_pll.c src/timebase.c -lm -o build/study/pal_probe
 for variant in full headroom; do
   d=build/study/$variant
   flag=

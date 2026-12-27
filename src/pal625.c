@@ -33,7 +33,7 @@ void dg_pal625_encode(dg_pal_encoder *e,uint64_t index,
                       const double rgb[DG_PAL_RGB],double out[DG_PAL_H]) {
     unsigned i=(unsigned)(index%DG_PAL_CYCLE);
     bool picture=dg_pal625_row(i)>=0;
-    dg_pal_encode(e,i,carrier_burst(i),picture ? rgb : NULL,out);
+    dg_pal_encode(e,index,carrier_burst(i),picture ? rgb : NULL,out);
     if (picture) {
         int left,right;
         pal625_window(i%625+1,&left,&right);

@@ -100,12 +100,17 @@ int main(void) {
             for (int j=0;j<768;j++) CHECK(raw[start+j]==(j<width ? -.3 : 0));
         }
     }
-    unsigned offsets[]={0,1733,2*F-110,5*F+H};
-    for (unsigned i=0;i<4;i++) {
+    unsigned offsets[]={0,1733,2*F-110,5*F+H,0};
+    uint32_t seed=709379;
+    for (unsigned i=0;i<sizeof offsets/sizeof *offsets;i++) {
         dg_pal_receiver_reset(rx);
         capture c={.offset=offsets[i]};
         for (unsigned pos=c.offset;pos<N;) {
             unsigned size=i==0 ? 1 : 4093;
+            if (i==4) {
+                seed=1664525u*seed+1013904223u;
+                size=1+(seed>>19);
+            }
             if (size>N-pos) size=N-pos;
             CHECK(dg_pal_decode(rx,raw+pos,raw+pos,size,check_line,&c));
             pos+=size;

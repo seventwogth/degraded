@@ -384,7 +384,7 @@ def mixer_flags(a, tmp):
         dest = tmp/'b.rgb'
         cmd = [*FFMPEG,'-ss',str(a.b_start),'-i',path,'-an']
         if a.seconds:
-            duration = a.seconds*(1+a.b_ppm*1e-6)+max(0,a.b_offset_ms)/1000
+            duration = a.seconds*(1+a.b_ppm*1e-6)/(1+(a.adc_ppm or 0)*1e-6)+max(0,a.b_offset_ms)/1000
             cmd += ['-frames:v',str(math.ceil(25*duration))]
         subprocess.run([*cmd,'-vf','fps=25,scale=768:576:force_original_aspect_ratio=increase,crop=768:576',
                         '-pix_fmt','rgb24','-f','rawvideo',dest],check=True)
@@ -446,7 +446,9 @@ def main():
     p.add_argument('--mix-point', type=float, action='append', nargs=2, metavar=('MS','B_GAIN'),
                    help='linear voltage crossfade, ordered points, 0=A and 1=B')
     p.add_argument('--tx-ppm', type=float, help='transmitter clock offset in ppm, enables PLL')
-    p.add_argument('--rx-ppm', type=float, help='free-running receiver offset in ppm, enables PLL')
+    p.add_argument('--adc-ppm', type=float, help='receiver sample clock offset in ppm, enables PLL')
+    p.add_argument('--fsc-ppm', type=float, help='TX carrier offset in ppm (default follows TX clock)')
+    p.add_argument('--rx-ppm', type=float, help='free-running horizontal oscillator offset in ppm, enables PLL')
     p.add_argument('--v-ppm', type=float, help='free-running field oscillator offset in ppm')
     p.add_argument('--colour-ppm', type=float, help='free-running colour oscillator offset in ppm')
     for ref in ('h', 'v', 'burst'):
@@ -487,7 +489,7 @@ def main():
             previous = time
     elif any(x is not None for x in (a.b_start,a.b_ppm,a.b_offset_ms,a.mix_point)):
         p.error('B controls require --mix-b')
-    clocks = ('tx_ppm', 'rx_ppm', 'v_ppm', 'colour_ppm')
+    clocks = ('tx_ppm', 'adc_ppm', 'fsc_ppm', 'rx_ppm', 'v_ppm', 'colour_ppm')
     intervals = ('omit_h', 'omit_v', 'omit_burst')
     for name in clocks:
         ppm = getattr(a, name)
@@ -590,6 +592,8 @@ def main():
         p.error('--input-fps must be between 1 and 1000')
     if a.screen == 'direct' and (a.decay_ms is not None or a.exposure_ms is not None):
         p.error('screen controls require --screen crt')
+    if a.fsc_ppm is not None and a.vhs != 'off':
+        p.error('--fsc-ppm requires --vhs off')
     if a.vhs == 'off' and (from_tape or a.vhs_save or a.compensate or a.chroma_2h or any(x is not None for x in
                            (a.tape_seed, a.dropouts, a.instability, a.event_rate, a.vhs_scar, a.tracking_um))):
         p.error('tape controls require VHS')
@@ -655,7 +659,8 @@ def main():
         if a.pll:
             flags.append('--pll')
             for name in clocks:
-                flags += ['--'+name.replace('_','-'), str(getattr(a,name) or 0)]
+                if getattr(a,name) is not None:
+                    flags += ['--'+name.replace('_','-'), str(getattr(a,name))]
             for name in intervals:
                 if getattr(a,name):
                     flags += ['--'+name.replace('_','-'), *map(str,getattr(a,name))]
@@ -678,6 +683,8 @@ def main():
                 settings['cvbs'] = a.cvbs
             if a.pll:
                 settings.update(pll=True, **{k: getattr(a,k) or 0 for k in clocks})
+                if a.fsc_ppm is None:
+                    settings['fsc_ppm'] = settings['tx_ppm']
                 settings.update({k: getattr(a,k) for k in intervals if getattr(a,k)})
             if from_tape:
                 settings['vhs_input'] = str(a.input)

@@ -1,4 +1,5 @@
 #include "source.h"
+#include "pal625.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -358,7 +359,7 @@ static bool field_exposure(camera *cam,sequence *seq,size_t field,const camera_s
 }
 
 double *video625(const char *path,unsigned width,unsigned height,const camera_settings *s,
-                 unsigned max_frames,size_t *length) {
+                 unsigned max_frames,size_t *length,const dg_clock *carrier) {
     size_t stride=s->linear ? 12 : 3;
     if (!width || !height || height>SIZE_MAX/stride/width) return NULL;
     sequence seq={.bytes=stride*width*height,.file=fopen(path,"rb")};
@@ -379,6 +380,7 @@ double *video625(const char *path,unsigned width,unsigned height,const camera_se
     seq.depth_bytes=(size_t)width*height*2;
     if (s->depth && !open_depth(&seq,s)) { close_sequence(&seq); return NULL; }
     dg_pal_encoder *enc=dg_pal_encoder_create();
+    if (enc && carrier) pal625_carrier(enc,carrier);
     camera *cam=s->camcorder ? camera_create(width,height,s) : NULL;
     seq.pixels=malloc(seq.bytes);
     double *signal=enc && seq.pixels && (!s->camcorder || cam) ? malloc(*length*sizeof(*signal)) : NULL;

@@ -4,6 +4,7 @@
 #include "display.h"
 #include "source.h"
 #include "samples.h"
+#include "sampling_clock.h"
 #include "raster.h"
 
 #include <errno.h>
@@ -36,7 +37,8 @@ typedef struct {
     dg_graph *channel;
     dg_node wire;
     bool loaded,no_title,preview,crt_video,flywheel,pll;
-    double tx_ppm,rx_ppm,v_ppm,colour_ppm;
+    double tx_ppm,adc_ppm,fsc_ppm,rx_ppm,v_ppm,colour_ppm;
+    bool fsc_set;
     const char *mix_path;
     bool mix_rgb, mix_control;
     double b_ppm,b_offset_ms;
@@ -57,12 +59,13 @@ static void usage(FILE *f) {
     fputs("degraded [--image input.png | --input cvbs.f32] [--out DIR]\n"
           "         [--loaded] [--echo GAIN] [--noise PEAK_V] [--seed N]\n"
           "         [--channel-c-pf PF] [--sync-r OHMS] [--sync-c-pf PF]\n"
-          "         [--block N] [--drop-burst FIRST COUNT]\n"
+          "         [--block N] [--drop-burst FIRST COUNT] (photo or active rows per PAL video field)\n"
           "         [--pal03 black|50i|25p|image|video|replay|tape] [--no-title]\n"
           "         [--cvbs sine HZ PEAK_V] [--cvbs noise PEAK_V SEED]\n"
           "         [--cvbs cut START_MS LENGTH_MS] [--cvbs window START_MS LENGTH_MS]\n"
           "         [--cvbs feedback DELAY_US GAIN] [--cvbs unsync START_MS LENGTH_MS]\n"
           "         [--pll] [--tx-ppm N] [--rx-ppm N] (PAL-03, -2000..2000, implies PLL)\n"
+          "         [--adc-ppm N] [--fsc-ppm N] (RX sample clock, TX carrier follows TX by default)\n"
           "         [--v-ppm N] [--colour-ppm N] (field +/-20000, colour +/-2000)\n"
           "         [--mix-b B.f32 | --mix-rgb B.rgb] [--b-ppm N] [--b-offset-ms MS]\n"
           "         [--mix-point MS B_GAIN] (repeat in time order, gain 0..1)\n"
@@ -86,8 +89,8 @@ static void usage(FILE *f) {
           "         [--source-height N] [--sensor-noise N] [--drift N] [--lag FRACTION]\n"
           "         [--detail-h G] [--detail-v G] [--detail-radius N] (lens, gains 0..1, radius 1..12)\n"
           "         [--camera-seed N] [--device-seed N]\n"
-          "         [--input-fps FPS] [--linear-rgb [--projected]] (video with --lens)\n"
-          "Lens: image or video, includes camera. Defaults: focus 3 m, f/2, 20 ms, auto gain.\n"
+          "         [--input-fps FPS] [--linear-rgb [--projected]] (video with --lens)\n", f);
+    fputs("Lens: image or video, includes camera. Defaults: focus 3 m, f/2, 20 ms, auto gain.\n"
           "      Sample 1248x256 before optics. --source-height 0 keeps native, 1..576 sets rows.\n"
           "      Noise and drift 0..3, lag 0..0.95.\n"
           "      Camera seed follows --seed. Device seed selects a fixed sensor pattern.\n"
@@ -223,9 +226,12 @@ static bool parse(options *o,int argc,char **argv) {
             o->mix_control=true;
         }
         else if (!strcmp(key,"--tx-ppm") || !strcmp(key,"--rx-ppm") ||
+                 !strcmp(key,"--adc-ppm") || !strcmp(key,"--fsc-ppm") ||
                  !strcmp(key,"--v-ppm") || !strcmp(key,"--colour-ppm")) {
             double *ppm=!strcmp(key,"--tx-ppm") ? &o->tx_ppm : !strcmp(key,"--rx-ppm") ? &o->rx_ppm :
+                        !strcmp(key,"--adc-ppm") ? &o->adc_ppm : !strcmp(key,"--fsc-ppm") ? &o->fsc_ppm :
                         !strcmp(key,"--v-ppm") ? &o->v_ppm : &o->colour_ppm;
+            if (ppm==&o->fsc_ppm) o->fsc_set=true;
             if (!number(arg,ppm) || fabs(*ppm)>(ppm==&o->v_ppm ? 20000 : 2000)) return false;
             o->pll=true;
         }
@@ -358,8 +364,8 @@ static bool parse(options *o,int argc,char **argv) {
         } else if (!strcmp(key,"--seed")) {
             if (!parse_seed(arg,&o->seed)) return false;
         } else if (!strcmp(key,"--drop-burst")) {
-            if (!integer(arg,DEMO_LINES-1,&o->drop_first) || ++i==argc ||
-                !integer(argv[i],DEMO_LINES-o->drop_first,&o->drop_count) ||
+            if (!integer(arg,DG_PAL_ROWS/2-1,&o->drop_first) || ++i==argc ||
+                !integer(argv[i],DG_PAL_ROWS/2-o->drop_first,&o->drop_count) ||
                 !o->drop_count) return false;
         } else return false;
     }
@@ -391,6 +397,10 @@ static bool parse(options *o,int argc,char **argv) {
     if (o->scene==SCENE_TAPE && ((o->vhs_save && !o->edit_count) || o->tape_seed_set ||
                                  o->vhs.custom_dropouts || o->vhs.scar.radius_mm)) return false;
     if ((o->vhs_save || o->scene==SCENE_TAPE) && !o->vhs.profile) o->vhs.profile=DG_VHS_SP;
+    if (o->fsc_set && (o->scene==SCENE_REPLAY || o->vhs.profile)) {
+        fputs("--fsc-ppm requires a generated PAL source without VHS.\n",stderr);
+        return false;
+    }
     if (o->mix_control && !o->mix_path) return false;
     if (o->pll) o->flywheel=true;
     if ((o->preview || o->vhs.profile || o->flywheel) && !o->scene) return false;
@@ -404,10 +414,14 @@ static bool parse(options *o,int argc,char **argv) {
          o->tracking_set || o->vhs.scar.radius_mm) && !o->vhs.profile) return false;
     o->vhs.player_seed=o->seed;
     if (o->no_title && o->scene!=SCENE_50I && o->scene!=SCENE_25P) return false;
-    if (o->scene) return !o->drop_count && (o->image!=NULL)==(o->scene==SCENE_IMAGE)
+    if (o->scene && o->drop_count) {
+        if (o->scene!=SCENE_VIDEO || o->vhs.profile || o->omit_burst.end) return false;
+        o->pll=o->flywheel=true;
+    }
+    if (o->scene) return (o->image!=NULL)==(o->scene==SCENE_IMAGE)
                          && (o->input!=NULL)==(o->scene==SCENE_REPLAY || o->scene==SCENE_VIDEO ||
                                                o->scene==SCENE_TAPE);
-    return !(o->input && (o->image || o->drop_count));
+    return o->drop_first+o->drop_count<=DEMO_LINES && !(o->input && (o->image || o->drop_count));
 }
 
 typedef struct {
@@ -499,22 +513,25 @@ static bool collect(void *context,const dg_pal_line *line) {
 
 // Test generator on an aligned PAL-03 source. Blank only the indicated
 // transmitter slots. No fault information is passed to the receiver.
-static void omit_references(const options *o,double *tx,size_t start,size_t n,double rate) {
-    for (size_t i=0;i<n;++i) {
-        size_t time=start+i,source=(size_t)(time*rate);
-        unsigned h=source%DG_PAL_H,v=source%DG_PAL_FIELD;
-        bool broad=v<5*DG_PAL_H/2 && v%(DG_PAL_H/2)<655;
-        bool regular=v>=5*DG_PAL_H && v<DG_PAL_FIELD-5*DG_PAL_H/2;
-        if ((broad && time>=o->omit_v.begin && time<o->omit_v.end) ||
-            (regular && h<113 && time>=o->omit_h.begin && time<o->omit_h.end) ||
-            (regular && h>=134 && h<188 && time>=o->omit_burst.begin && time<o->omit_burst.end))
-            tx[i]=0;
-    }
+static bool omit_reference(const options *o,size_t time,uint64_t source) {
+    unsigned h=source%DG_PAL_H,v=source%DG_PAL_FIELD;
+    bool broad=v<5*DG_PAL_H/2 && v%(DG_PAL_H/2)<655;
+    bool regular=v>=5*DG_PAL_H && v<DG_PAL_FIELD-5*DG_PAL_H/2;
+    int row=dg_pal625_row(source/DG_PAL_H);
+    bool drop=row>=0 && (unsigned)row/2>=o->drop_first &&
+              (unsigned)row/2<o->drop_first+o->drop_count;
+    return (broad && time>=o->omit_v.begin && time<o->omit_v.end) ||
+           (regular && h<113 && time>=o->omit_h.begin && time<o->omit_h.end) ||
+           (regular && h>=134 && h<188 && (drop ||
+            (time>=o->omit_burst.begin && time<o->omit_burst.end)));
 }
 
 static bool render(const options *o,const double *source,size_t length,result *res) {
-    dg_waveform a={source,length,1+o->tx_ppm*1e-6,0};
-    dg_waveform b={NULL,0,1+o->b_ppm*1e-6,o->b_offset_ms*(DG_PAL_RATE/1000)};
+    dg_clock tx_clock,b_clock;
+    if (!dg_clock_init(&tx_clock,1,1,o->tx_ppm,o->adc_ppm) ||
+        !dg_clock_init(&b_clock,1,1,o->b_ppm,o->adc_ppm)) return false;
+    bool resample=tx_clock.denominator!=1 || tx_clock.step.tick!=1;
+    dg_waveform b={NULL,0,dg_clock_rate(&b_clock),o->b_offset_ms*(DG_PAL_RATE/1000)};
     double *second=NULL;
     const double rs=o->loaded ? 37.5 : 0, r=o->sync_r, c=o->sync_c_pf*1e-12;
     double delay=ceil(DG_PAL_RATE*(r+rs)*c*log(2.0));
@@ -530,7 +547,7 @@ static bool render(const options *o,const double *source,size_t length,result *r
     if (!rx || !block) goto done;
     if (o->mix_path) {
         camera_settings direct={.fps=25};
-        second=o->mix_rgb ? video625(o->mix_path,768,576,&direct,0,&b.count) :
+        second=o->mix_rgb ? video625(o->mix_path,768,576,&direct,0,&b.count,NULL) :
                             read_signal(o->mix_path,&b.count);
         if (!second) { fputs("Cannot load mixer input B.\n",stderr); goto done; }
         b.samples=second;
@@ -561,13 +578,15 @@ static bool render(const options *o,const double *source,size_t length,result *r
         size_t start=(size_t)dg_graph_position(g);
         size_t n=length-start<o->block ? length-start : o->block;
         const double *input=source+start;
-        bool omit=o->omit_h.end || o->omit_v.end || o->omit_burst.end;
-        if (o->tx_ppm || omit || second) {
+        bool omit=(o->scene && o->drop_count) || o->omit_h.end || o->omit_v.end || o->omit_burst.end;
+        if (resample || omit || second) {
             double *tx=block+3*o->block;
-            if (o->tx_ppm) {
-                for (size_t i=0;i<n;++i) tx[i]=dg_voltage_at(&a,start+i);
-            } else memcpy(tx,input,n*sizeof(double));
-            if (omit) omit_references(o,tx,start,n,a.rate);
+            for (size_t i=0;i<n;++i) {
+                uint64_t tick=resample ? tx_clock.now.tick : start+i;
+                tx[i]=resample ? dg_voltage_fraction(source,length,tick,dg_clock_phase(&tx_clock)) : input[i];
+                if (omit && omit_reference(o,start+i,tick)) tx[i]=0;
+                if (resample && !dg_clock_advance(&tx_clock,1)) goto done;
+            }
             if (second) dg_mix_block(tx,n,start,&b,o->points,o->point_count);
             input=tx;
         }
@@ -611,7 +630,8 @@ static bool write_lines(const char *path,const result *res,const options *o) {
             l->v_phase,l->v_period,l->c_sync,l->c_locked,l->c_phase,l->c_hz)>=0;
         if (o->mix_path) {
             // Offline comparison only. Neither phase is available to the PLL.
-            double ra=1+o->tx_ppm*1e-6,rb=1+o->b_ppm*1e-6;
+            double adc=1+o->adc_ppm*1e-6;
+            double ra=(1+o->tx_ppm*1e-6)/adc,rb=(1+o->b_ppm*1e-6)/adc;
             double pa=remainder(l->start*ra,DG_PAL_H)/ra;
             double pb=remainder(l->start*rb+o->b_offset_ms*(DG_PAL_RATE/1000),DG_PAL_H)/rb;
             ok=ok && fprintf(f,",%.9f,%.6f,%.6f",dg_mix_balance(o->points,o->point_count,l->start),pa,pb)>=0;
@@ -753,10 +773,16 @@ int main(int argc,char **argv) {
         goto cleanup;
     }
     size_t length=(opts.scene ? DG_PAL_CYCLE : DEMO_LINES)*DG_PAL_H;
+    dg_clock oscillator;
+    const dg_clock *carrier=NULL;
+    if (opts.fsc_set && opts.fsc_ppm!=opts.tx_ppm) {
+        if (!dg_clock_init(&oscillator,709379,DG_PAL_CYCLE,opts.fsc_ppm,opts.tx_ppm)) goto cleanup;
+        carrier=&oscillator;
+    }
     double *source=opts.scene==SCENE_TAPE ? NULL :
-                    opts.scene==SCENE_VIDEO ? video625(opts.input,opts.width,opts.height,&opts.camera,opts.frames,&length) :
+                    opts.scene==SCENE_VIDEO ? video625(opts.input,opts.width,opts.height,&opts.camera,opts.frames,&length,carrier) :
                     opts.input ? read_signal(opts.input,&length) :
-                    opts.scene ? generate625(opts.scene,!opts.no_title,opts.image,&opts.camera) :
+                    opts.scene ? generate625(opts.scene,!opts.no_title,opts.image,&opts.camera,carrier) :
                     generate(opts.image,opts.drop_first,opts.drop_count);
     result res={.fields=opts.scene!=SCENE_LINES,.flywheel=opts.flywheel,.pll=opts.pll};
     dg_vhs_tape *tape=NULL;

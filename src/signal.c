@@ -1,4 +1,5 @@
 #include "degraded/signal.h"
+#include "sampling_clock.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -6,11 +7,13 @@
 
 double dg_voltage_at(const dg_waveform *wave,uint64_t sample) {
     double t=sample*wave->rate+wave->offset;
-    size_t length=wave->count;
-    if (!(t>=0 && t<length)) return 0;
-    const double *x=wave->samples;
-    size_t i=(size_t)t;
-    double f=t-i;
+    if (!(t>=0 && t<wave->count)) return 0;
+    return dg_voltage_fraction(wave->samples,wave->count,(size_t)t,t-(size_t)t);
+}
+
+double dg_voltage_fraction(const double *x,size_t length,uint64_t tick,double f) {
+    if (tick>=length) return 0;
+    size_t i=(size_t)tick;
     if (!f) return x[i];
     double a=x[i ? i-1 : 0],b=x[i],c=x[i+1<length ? i+1 : i],d=x[i+2<length ? i+2 : length-1];
     return b+.5*f*(c-a+f*(2*a-5*b+4*c-d+f*(3*(b-c)+d-a)));

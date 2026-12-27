@@ -1,4 +1,5 @@
 #include "source.h"
+#include "pal625.h"
 
 #include <math.h>
 #include <png.h>
@@ -172,11 +173,13 @@ static void ccd_columns(double *photo,double gain) {
     }
 }
 
-double *generate625(scene625 scene,bool title,const char *path,const camera_settings *settings) {
+double *generate625(scene625 scene,bool title,const char *path,const camera_settings *settings,
+                    const dg_clock *carrier) {
     double *photo=path ? photo625(path,settings) : NULL;
     if (path && !photo) return NULL;
     if (photo && !settings->camcorder && settings->smear) ccd_columns(photo,settings->smear);
     dg_pal_encoder *encoder=dg_pal_encoder_create();
+    if (encoder && carrier) pal625_carrier(encoder,carrier);
     double *signal=encoder ? malloc(sizeof(double)*DG_PAL_H*DG_PAL_CYCLE) : NULL;
     for (int i=0;signal && i<DG_PAL_CYCLE;++i) {
         double rgb[DG_PAL_RGB];

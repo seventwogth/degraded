@@ -37,7 +37,7 @@ python3 tests/inventory.py full build/ref
 ctest --test-dir build/ref --output-on-failure
 ~~~
 
-Для проверки полного состава нужны также FFmpeg с libx264, libx264rgb и AAC, ffprobe и ImageMagick 7 с командой `magick`. [Проверка состава](../../tests/inventory.py) записывает `inventory.json` в каталог сборки и сообщает, какие тесты пропущены. Для сборки ядра с `DG_BUILD_CLI=OFF` и `DG_SANITIZE=ON` использовать режим `core`. Оба варианта включены в [CI](../../.github/workflows/test.yml).
+Для проверки полного состава нужны также FFmpeg с libx264, libx264rgb, AAC и FLAC, ffprobe и ImageMagick 7 с командой `magick`. [Проверка состава](../../tests/inventory.py) записывает `inventory.json` в каталог сборки и сообщает, какие тесты пропущены. Для сборки ядра с `DG_BUILD_CLI=OFF` и `DG_SANITIZE=ON` использовать режим `core`. Оба варианта включены в [CI](../../.github/workflows/test.yml).
 
 **SIMULATED · рабочая копия поверх f4e9dc2, Windows, GCC 13.2, Release.** В [тесте покрытия и замещения](../../tests/vhs_audit.py) вход задан в float32, яркость 0,455 В. Профиль worn, seed ленты и деки 1, случайные повреждения отключены. На строке 307 шрам захватывает отсчёты 580–620. При смещении +22,659585 отсчёта пик попал в позицию 618. Относительно чтения без шрама получены следующие RMS за 1248 отсчётов.
 

@@ -19,7 +19,7 @@ elseif(DG_SANITIZE)
     message(FATAL_ERROR "DG_SANITIZE requires GCC or Clang")
 endif()
 
-add_library(degraded_core STATIC src/signal.c src/pal.c src/pal625.c src/pal_pll.c src/display.c src/crt.c src/xy.c
+add_library(degraded_core STATIC src/timebase.c src/signal.c src/pal.c src/pal625.c src/pal_pll.c src/display.c src/crt.c src/xy.c
     src/vhs.c src/vhs_record.c src/vhs_edit.c src/vhs_image.c
     src/tape.c src/head.c src/magnetic.c src/cassette.c src/audio.c src/scan.c src/copier.c src/nipkow.c)
 target_include_directories(degraded_core PUBLIC include)
@@ -30,6 +30,7 @@ endif()
 if(DG_BUILD_CLI)
     find_package(PNG 1.6 REQUIRED)
     add_executable(degraded app/main.c app/raster.c app/samples.c app/source.c app/video.c app/lens.c app/scope.c app/display.c)
+    target_include_directories(degraded PRIVATE src)
     target_link_libraries(degraded PRIVATE degraded_core PNG::PNG)
     add_executable(degraded_monitor app/monitor.c app/feedback.c app/raster.c)
     target_link_libraries(degraded_monitor PRIVATE degraded_core)
@@ -61,11 +62,12 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(name signal pal fields display tape head magnetic audio vhs_surface scan copier nipkow xy)
+    foreach(name clock signal pal fields display tape head magnetic audio vhs_surface scan copier nipkow xy)
         add_executable(test_${name} tests/${name}.c)
         target_link_libraries(test_${name} PRIVATE degraded_core)
         add_test(NAME ${name} COMMAND test_${name})
     endforeach()
+    target_include_directories(test_clock PRIVATE src)
     if(DG_BUILD_CLI)
         add_executable(test_feedback tests/feedback.c app/feedback.c)
         target_include_directories(test_feedback PRIVATE app)
@@ -91,6 +93,8 @@ if(BUILD_TESTING)
             message(FATAL_ERROR "PAL reference tests need NumPy and Pillow in ${Python3_EXECUTABLE}. "
                 "Install experiments/pal/requirements.txt or set -DPython3_EXECUTABLE=/path/to/python.")
         endif()
+        add_test(NAME clock_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/clock.py $<TARGET_FILE:test_clock> $<TARGET_FILE:degraded>)
         add_test(NAME xy_reference COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/experiments/xy/check.py $<TARGET_FILE:degraded_xy>)
         add_test(NAME nipkow_reference COMMAND ${Python3_EXECUTABLE}
@@ -156,6 +160,10 @@ if(BUILD_TESTING)
                         ${CMAKE_CURRENT_SOURCE_DIR}/modules/pal/test.py $<TARGET_FILE:degraded>)
                 else()
                     message(STATUS "pal_presets skipped: requires magick and libx264rgb")
+                endif()
+                if(encoders MATCHES "libx264rgb " AND encoders MATCHES " flac ")
+                    add_test(NAME pal_continuous COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/modules/pal/test_continuous.py $<TARGET_FILE:degraded>)
                 endif()
                 if(encoders MATCHES " aac ")
                     add_test(NAME av_pipeline COMMAND ${Python3_EXECUTABLE}
