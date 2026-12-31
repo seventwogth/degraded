@@ -7,7 +7,8 @@
 
 // One clock per compiled plan. Channel samples are interleaved. Ranges are
 // nominal connection contracts, not limiters. An explicit converter is
-// required between unlike units or clock domains.
+// required between unlike units or clock domains. See dg_bridge_between
+// in degraded/bridge.h for a queue between two plans.
 typedef enum { DG_VOLTS, DG_LINEAR_LIGHT, DG_CONTROL, DG_YUV_VOLTS } dg_unit;
 typedef struct {
     dg_unit unit;
@@ -48,6 +49,9 @@ bool dg_patch_connect(dg_patch *patch,dg_port from,dg_port to,unsigned inlet);
 const char *dg_patch_error(const dg_patch *patch);
 
 // Immutable snapshot, independent of the builder. Destroy runtimes first.
+// Every cycle needs a DG_MEMORY delay. All delays read old values before
+// any writes on the same tick. On failure inspect dg_patch_error before
+// the next builder operation for the path of an instantaneous cycle.
 dg_plan *dg_patch_compile(dg_patch *patch);
 const dg_port_info *dg_plan_info(const dg_plan *plan,dg_port port);
 void dg_plan_destroy(dg_plan *plan);

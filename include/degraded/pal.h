@@ -53,6 +53,11 @@ typedef struct {
     bool v_locked,c_locked,c_sync;
     double v_phase,v_period; // most recent field error and period (samples)
     double c_phase,c_hz; // phase detector (rad, valid with c_sync), oscillator (Hz)
+    // Fractional ADC ticks before correction. Edge times require h_sync /
+    // v_sync. parity_sync requires the complete V-to-H pattern. Without
+    // field_id, field=1/2 only indicates the raster parity in PLL mode.
+    double h_predict,h_edge,v_predict,v_edge;
+    bool parity_sync,field_id;
 } dg_pal_line;
 
 typedef struct dg_pal_receiver dg_pal_receiver;

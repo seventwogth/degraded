@@ -7,7 +7,7 @@ import subprocess
 
 CORE = """frontend patch bridge clock signal pal fields display tape head magnetic audio vhs_surface
 scan copier nipkow xy""".split()
-FULL = CORE + """feedback lens render frontend_reference bridge_reference clock_reference xy_reference nipkow_reference copier_reference
+FULL = CORE + """feedback lens render sync_reference frontend_reference bridge_reference clock_reference xy_reference nipkow_reference copier_reference
 scan_reference pedal_reference tape_reference head_reference cassette_image audio_reference
 magnetic_reference pal_reference fields_reference vhs_geometry vhs_crosstalk vhs_comb
 vhs_detail vhs_overwrite vhs_image vhs_playback vhs_audit pal_vhs_bench video_input

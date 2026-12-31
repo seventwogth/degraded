@@ -34,7 +34,7 @@ typedef struct {
     double start,period,free_period,integral;
     double edge,prior,group,last,first_h;
     unsigned good,missed,pulses,number;
-    bool running,locked,new_group;
+    bool running,locked,new_group,parity_sync;
     field_clock field;
     vertical_pll frame;
     colour_pll colour;

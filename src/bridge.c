@@ -1,4 +1,4 @@
-#include "bridge.h"
+#include "degraded/bridge.h"
 #include "timebase.h"
 
 #include <math.h>
@@ -10,8 +10,9 @@ struct dg_bridge {
     dg_clock position;
     uint64_t received,step,target,limit,slew;
     bool ended;
-    double history[TAPS];
+    size_t lanes;
     double (*bank)[TAPS];
+    double history[];
 };
 
 // Centred Blackman-windowed sinc. Normalise each phase before linear
@@ -28,12 +29,14 @@ static void design(double *h,double phase,double cutoff) {
     for (int i=0;i<TAPS;++i) h[i]/=sum;
 }
 
-dg_bridge *dg_bridge_create(uint64_t step,uint64_t den,uint64_t phase,
-                            uint64_t max_step,uint64_t slew) {
+static dg_bridge *create(uint64_t step,uint64_t den,uint64_t phase,
+                         uint64_t max_step,uint64_t slew,size_t lanes) {
     if (!den || den>UINT64_MAX/2 || step<(den+1)/2 || phase>=den ||
         max_step<step || max_step>2*den) return NULL;
-    dg_bridge *b=calloc(1,sizeof(*b));
+    if (lanes>(SIZE_MAX-sizeof(dg_bridge))/TAPS/sizeof(double)) return NULL;
+    dg_bridge *b=calloc(1,sizeof(*b)+lanes*TAPS*sizeof(double));
     if (!b) return NULL;
+    b->lanes=lanes;
     b->position.denominator=den;
     b->position.now.remainder=phase;
     b->step=b->target=step;
@@ -46,6 +49,21 @@ dg_bridge *dg_bridge_create(uint64_t step,uint64_t den,uint64_t phase,
         for (int i=0;i<=PHASES;++i) design(b->bank[i],(double)i/PHASES,cutoff);
     }
     return b;
+}
+
+dg_bridge *dg_bridge_create(uint64_t step,uint64_t den,uint64_t phase,
+                            uint64_t max_step,uint64_t slew) {
+    return create(step,den,phase,max_step,slew,1);
+}
+
+dg_bridge *dg_bridge_between(const dg_plan *from,dg_port tap,const dg_plan *to,dg_port feed) {
+    if (!from || !to) return NULL;
+    const dg_port_info *a=dg_plan_info(from,tap),*b=dg_plan_info(to,feed);
+    if (!a || !b || b->kind!=DG_SOURCE) return NULL;
+    dg_port_spec x=a->spec,y=b->spec;
+    if (x.unit!=y.unit || x.channels!=y.channels || x.low<y.low || x.high>y.high ||
+        (x.clock_id==y.clock_id && x.rate_hz!=y.rate_hz)) return NULL;
+    return create(x.rate_hz,y.rate_hz,0,x.rate_hz,0,x.channels);
 }
 
 void dg_bridge_destroy(dg_bridge *b) {
@@ -61,7 +79,7 @@ bool dg_bridge_target(dg_bridge *b,uint64_t step) {
     return true;
 }
 
-static double sample(const dg_bridge *b) {
+static double sample(const dg_bridge *b,size_t lane) {
     double p=dg_clock_phase(&b->position)*PHASES;
     unsigned k=p>=PHASES ? PHASES-1 : (unsigned)p;
     double frac=p-k,y=0;
@@ -71,7 +89,7 @@ static double sample(const dg_bridge *b) {
         uint64_t index=tick+j-R;
         if (index>=b->received) break;
         double h=b->bank[k][j]+frac*(b->bank[k+1][j]-b->bank[k][j]);
-        y+=h*b->history[index%TAPS];
+        y+=h*b->history[index%TAPS*b->lanes+lane];
     }
     return y;
 }
@@ -86,23 +104,28 @@ static bool advance(dg_bridge *b) {
 
 bool dg_bridge_process(dg_bridge *b,const double *in,size_t count,bool end,
                        double *out,size_t capacity,dg_transfer *r) {
+    if (!b || !r) return false;
     *r=(dg_transfer){0};
+    size_t lanes=b->lanes;
+    if (count>SIZE_MAX/sizeof(double)/lanes || capacity>SIZE_MAX/sizeof(double)/lanes) return false;
     if ((count && (!in || b->ended)) || (capacity && !out) ||
         count>UINT64_MAX-b->received) return false;
     if (!b->bank) {
         size_t n=count<capacity ? count : capacity;
-        if (n) memcpy(out,in,n*sizeof(*in));
+        if (n) memcpy(out,in,n*lanes*sizeof(*in));
         r->consumed=r->produced=n;
         b->received+=n;
     } else while (r->produced<capacity) {
         uint64_t t=b->position.now.tick;
         if (t>UINT64_MAX-2*R) return false;
         while (b->received<=t+R && r->consumed<count) {
-            b->history[b->received%TAPS]=in[r->consumed++];
+            memcpy(b->history+b->received%TAPS*lanes,in+r->consumed*lanes,lanes*sizeof(*in));
+            ++r->consumed;
             ++b->received;
         }
         if (t>=b->received || (b->received<=t+R && !b->ended && !end)) break;
-        out[r->produced++]=sample(b);
+        for (size_t k=0;k<lanes;++k) out[r->produced*lanes+k]=sample(b,k);
+        ++r->produced;
         if (!advance(b)) return false;
     }
     if (end && r->consumed==count) b->ended=true;

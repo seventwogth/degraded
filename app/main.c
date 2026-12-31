@@ -5,7 +5,7 @@
 #include "source.h"
 #include "samples.h"
 #include "sampling_clock.h"
-#include "bridge.h"
+#include "degraded/bridge.h"
 #include "pal_channel.h"
 #include "frontend.h"
 #include "raster.h"
@@ -728,7 +728,7 @@ static bool write_lines(const char *path,const result *res,const options *o) {
     bool ok=fputs("sample,burst_V,burst_rad,pal_sign,state",f)>=0;
     if (res->fields) ok=ok && fputs(",field,origin,phase_rad,line,row",f)>=0;
     if (res->flywheel) ok=ok && fputs(",h_sync,v_sync,h_error,v_error,expansion,saturation",f)>=0;
-    if (res->pll) ok=ok && fputs(",h_locked,h_phase,h_period,v_locked,v_phase,v_period,c_sync,c_locked,c_phase,c_hz",f)>=0;
+    if (res->pll) ok=ok && fputs(",h_locked,h_phase,h_period,v_locked,v_phase,v_period,c_sync,c_locked,c_phase,c_hz,h_predict,h_edge,v_predict,v_edge,parity_sync,field_id",f)>=0;
     if (o->mix_path) ok=ok && fputs(",mix_b,a_edge,b_edge",f)>=0;
     ok=ok && fputc('\n',f)!=EOF;
     for (size_t i=0;ok && i<res->count;++i) {
@@ -742,6 +742,13 @@ static bool write_lines(const char *path,const result *res,const options *o) {
         if (res->pll) ok=ok && fprintf(f,",%d,%.6f,%.9f",l->h_locked,l->h_phase,l->h_period)>=0;
         if (res->pll) ok=ok && fprintf(f,",%d,%.6f,%.6f,%d,%d,%.8f,%.5f",l->v_locked,
             l->v_phase,l->v_period,l->c_sync,l->c_locked,l->c_phase,l->c_hz)>=0;
+        if (res->pll) {
+            ok=ok && fprintf(f,",%.9f,",l->h_predict)>=0;
+            if (l->h_sync) ok=ok && fprintf(f,"%.9f",l->h_edge)>=0;
+            ok=ok && fprintf(f,",%.9f,",l->v_predict)>=0;
+            if (l->v_sync) ok=ok && fprintf(f,"%.9f",l->v_edge)>=0;
+            ok=ok && fprintf(f,",%d,%d",l->parity_sync,l->field_id)>=0;
+        }
         if (o->mix_path) {
             // Offline comparison only. Neither phase is available to the PLL.
             double adc=1+o->adc_ppm*1e-6;

@@ -1,4 +1,4 @@
-#include "bridge.h"
+#include "degraded/bridge.h"
 #include "sampling_clock.h"
 
 #include <math.h>

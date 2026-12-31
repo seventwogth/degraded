@@ -96,6 +96,8 @@ if(BUILD_TESTING)
             message(FATAL_ERROR "PAL reference tests need NumPy and Pillow in ${Python3_EXECUTABLE}. "
                 "Install experiments/pal/requirements.txt or set -DPython3_EXECUTABLE=/path/to/python.")
         endif()
+        add_test(NAME sync_reference COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/sync.py $<TARGET_FILE:degraded>)
         add_test(NAME frontend_reference COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/frontend.py $<TARGET_FILE:degraded>)
         add_test(NAME bridge_reference COMMAND ${Python3_EXECUTABLE}

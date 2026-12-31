@@ -29,7 +29,7 @@ static void vertical_reference(vertical_pll *v,double t) {
     v->present=true;
     if (fabs(v->error)>H) v->locked=false;
     if (fabs(v->error)>H*.25) v->good=0;
-    else if (v->good<3 && ++v->good==3) v->locked=true;
+    else if (v->good<2 && ++v->good==2) v->locked=true;
 }
 
 static void vertical_sweep(vertical_pll *v,double t,double lines,dg_pal_line *l) {
@@ -45,6 +45,10 @@ static void vertical_sweep(vertical_pll *v,double t,double lines,dg_pal_line *l)
     l->v_sync=v->present;
     l->v_locked=v->locked;
     l->v_phase=v->present ? v->error : 0;
+    // Refer both times to the same field. During holdover there is
+    // only a prediction. The first group seeds the oscillator.
+    l->v_predict=v->present ? v->observed-v->error : v->origin;
+    l->v_edge=v->present ? v->observed : 0;
     l->v_period=v->period;
     // The raster advances 625 row pitches in one field. The line counter
     // labels the video, whereas the independent oscillator places the beam.
@@ -133,6 +137,8 @@ static double phase_error(const pal_pll *p) {
 static void discipline(pal_pll *p,dg_pal_line *l) {
     double error=phase_error(p);
     l->h_sync=fabs(error)<=p->period*.5;
+    l->h_predict=p->start;
+    l->h_edge=l->h_sync ? p->start+error : 0;
     l->h_period=p->period;
     l->h_phase=l->h_sync ? error : 0;
     double correction=0;
@@ -169,6 +175,7 @@ void pal_pll_line(pal_pll *p,dg_pal_line *l,double omega) {
     if (p->number) {
         p->number=p->number%625+1;
         if (p->number==1 || p->number==314) {
+            p->parity_sync=false;
             v->second=p->number==314;
             v->origin=(uint64_t)round(p->start-(v->second ? .5*p->period : 0));
             if (v->field) v->field=v->field%8+1;
@@ -177,6 +184,7 @@ void pal_pll_line(pal_pll *p,dg_pal_line *l,double omega) {
     }
     if (p->new_group && p->start>=p->first_h-.5*p->period) {
         p->new_group=false;
+        p->parity_sync=true;
         v->second=p->first_h-p->group>5.25*H;
         p->number=v->second ? 319 : 6;
         v->origin=(uint64_t)round(fmax(0,p->group));
@@ -191,6 +199,8 @@ void pal_pll_line(pal_pll *p,dg_pal_line *l,double omega) {
         double edge=phase_error(p);
         double offset=fabs(edge)<32 ? edge*H/p->period : 0;
         pal625_identify(v,l,p->number,omega*(H*lines-offset));
+        l->parity_sync=p->parity_sync;
+        l->field_id=v->field!=0;
         // A monochrome start still has a usable raster. Keep provisional
         // parity until a burst identifies the eight-field sequence.
         if (!l->field) {

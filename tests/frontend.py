@@ -104,7 +104,12 @@ def check(root):
         out = render(f"drift{ppm}", *flags, "--resampler", "sinc", "--adc-ppm", str(ppm))
         lines = table(out, "lines.csv")[576:2880]
         np.testing.assert_array_equal(lines["field"], np.repeat([3,4,5,6,7,8,1,2], 288))
-        assert np.all(lines["h_locked"] == 1)
+        for flag in ("h_sync", "v_sync", "parity_sync", "field_id", "h_locked", "v_locked"):
+            assert np.all(lines[flag] == 1), flag
+        np.testing.assert_array_equal(lines["row"]%2, (lines["field"]-1)%2)
+        for ref in ("h", "v"):
+            np.testing.assert_allclose(lines[ref+"_edge"]-lines[ref+"_predict"],
+                                       lines[ref+"_phase"], atol=6e-7, rtol=0)
         assert np.sqrt(np.mean(lines["h_phase"]**2)) < .1
     assert subprocess.run([exe, "--pal03", "black", "--rise-ns", "100"],
                           stderr=subprocess.PIPE).returncode == 2

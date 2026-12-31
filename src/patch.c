@@ -18,12 +18,13 @@ struct dg_patch {
     instruction *nodes;
     size_t count,capacity;
     char error[192];
+    char *cycle;
 };
 
 struct dg_plan {
     uint64_t id;
     instruction *nodes;
-    size_t count,inputs,storage;
+    size_t count,inputs,storage,delays;
     size_t *order;
 };
 
@@ -47,11 +48,13 @@ dg_patch *dg_patch_create(void) {
 }
 
 void dg_patch_destroy(dg_patch *p) {
-    if (p) free(p->nodes);
+    if (!p) return;
+    free(p->cycle);
+    free(p->nodes);
     free(p);
 }
 
-const char *dg_patch_error(const dg_patch *p) { return p->error; }
+const char *dg_patch_error(const dg_patch *p) { return p->cycle ? p->cycle : p->error; }
 
 static bool valid(dg_port_spec s,dg_operator op) {
     if (!s.clock_id || !s.channels || !s.rate_hz || !isfinite(s.low) || !isfinite(s.high) ||
@@ -72,6 +75,8 @@ static bool valid(dg_port_spec s,dg_operator op) {
 }
 
 dg_port dg_patch_add(dg_patch *p,const char *name,dg_port_spec s,dg_operator op) {
+    free(p->cycle);
+    p->cycle=NULL;
     instruction n={.op=op,.input={SIZE_MAX,SIZE_MAX}};
     if (!name || !*name || strlen(name)>=sizeof n.info.name || !valid(s,op)) {
         snprintf(p->error,sizeof p->error,"invalid port or operator: %.47s",name ? name : "(unnamed)");
@@ -110,6 +115,8 @@ static instruction *lookup(dg_patch *p,dg_port id) {
 }
 
 bool dg_patch_connect(dg_patch *p,dg_port from,dg_port to,unsigned inlet) {
+    free(p->cycle);
+    p->cycle=NULL;
     instruction *a=lookup(p,from),*b=lookup(p,to);
     const char *why=NULL;
     if (!a || !b) why="foreign or invalid port";
@@ -139,7 +146,79 @@ void dg_plan_destroy(dg_plan *plan) {
     free(plan);
 }
 
+// Walk dependencies iteratively. Each stack frame points at the inlet
+// currently being resolved. A back edge closes an instantaneous cycle.
+typedef struct { size_t node; unsigned inlet; } frame;
+
+static void cycle_path(dg_patch *p,const frame *stack,size_t depth,size_t target) {
+    size_t first=0;
+    while (stack[first].node!=target) ++first;
+    const size_t per_port=sizeof(p->nodes->info.name)+8;
+    size_t bytes=96+(depth-first)*per_port;
+    p->cycle=malloc(bytes);
+    if (!p->cycle) {
+        strcpy(p->error,"cannot allocate cycle diagnostic");
+        return;
+    }
+    size_t used=snprintf(p->cycle,bytes,"instantaneous cycle: %s.out",p->nodes[target].info.name);
+    while (depth>first) {
+        frame f=stack[--depth];
+        used+=snprintf(p->cycle+used,bytes-used," -> %s.%c",p->nodes[f.node].info.name,'a'+f.inlet);
+    }
+}
+
+static bool schedule(dg_patch *p,dg_plan *q) {
+    enum { UNSEEN, ACTIVE, READY };
+    unsigned char *state=calloc(q->count,sizeof(*state));
+    frame *stack=malloc(q->count*sizeof(*stack));
+    bool ok=false;
+    if (!state || !stack) {
+        strcpy(p->error,"cannot allocate schedule");
+        goto done;
+    }
+    // Delay outputs are available at the start of the tick. Writers
+    // still run, but the corresponding rings are committed together.
+    for (size_t i=0;i<q->count;++i) if (q->nodes[i].op.kind==DG_MEMORY) {
+        q->order[q->delays++]=i;
+        state[i]=READY;
+    }
+    size_t count=q->delays;
+    for (size_t i=0;i<q->count;++i) {
+        if (state[i]==READY) continue;
+        size_t depth=1;
+        stack[0]=(frame){i,0};
+        state[i]=ACTIVE;
+        while (depth) {
+            frame *f=&stack[depth-1];
+            const instruction *n=&q->nodes[f->node];
+            if (f->inlet==n->info.inputs) {
+                state[f->node]=READY;
+                q->order[count++]=f->node;
+                --depth;
+                continue;
+            }
+            size_t input=n->input[f->inlet];
+            if (state[input]==ACTIVE) {
+                cycle_path(p,stack,depth,input);
+                goto done;
+            }
+            if (state[input]==READY) ++f->inlet;
+            else {
+                state[input]=ACTIVE;
+                stack[depth++]=(frame){input,0};
+            }
+        }
+    }
+    ok=true;
+done:
+    free(state);
+    free(stack);
+    return ok;
+}
+
 dg_plan *dg_patch_compile(dg_patch *p) {
+    free(p->cycle);
+    p->cycle=NULL;
     if (!p->count) { strcpy(p->error,"empty patch"); return NULL; }
     dg_plan *q=calloc(1,sizeof(*q));
     if (!q) goto allocation;
@@ -152,7 +231,6 @@ dg_plan *dg_patch_compile(dg_patch *p) {
     dg_port_spec base=q->nodes[0].info.spec;
     for (size_t i=0;i<q->count;++i) {
         instruction *n=q->nodes+i;
-        n->slot=SIZE_MAX;
         if (n->info.spec.clock_id!=base.clock_id || n->info.spec.rate_hz!=base.rate_hz) {
             snprintf(p->error,sizeof p->error,"%s and %s: multiple clocks require a bridge",
                      q->nodes[0].info.name,n->info.name);
@@ -163,30 +241,14 @@ dg_plan *dg_patch_compile(dg_patch *p) {
             snprintf(p->error,sizeof p->error,"%s.%c: unconnected",n->info.name,'a'+j);
             goto fail;
         }
+        size_t lanes=n->info.spec.channels;
+        size_t length=n->info.kind==DG_MEMORY ? n->op.delay : 0;
+        if ((SIZE_MAX/sizeof(double)-q->storage)/lanes<=length) goto allocation;
+        n->slot=q->storage;
+        n->history=n->slot+lanes;
+        q->storage+=lanes*(1+length);
     }
-    // Stable DAG order. A delay in this first compiler still depends on
-    // its writer. Cyclic schedules belong to the feedback scheduler.
-    for (size_t done=0;done<q->count;) {
-        size_t before=done,blocked=0;
-        for (size_t i=0;i<q->count;++i) {
-            instruction *n=q->nodes+i;
-            if (n->slot!=SIZE_MAX) continue;
-            unsigned j=0;
-            while (j<n->info.inputs && q->nodes[n->input[j]].slot!=SIZE_MAX) ++j;
-            if (j<n->info.inputs) { blocked=i; continue; }
-            size_t lanes=n->info.spec.channels;
-            size_t length=n->info.kind==DG_MEMORY ? n->op.delay : 0;
-            if ((SIZE_MAX/sizeof(double)-q->storage)/lanes<=length) goto allocation;
-            n->slot=q->storage;
-            n->history=n->slot+lanes;
-            q->storage+=lanes*(1+length);
-            q->order[done++]=i;
-        }
-        if (done==before) {
-            snprintf(p->error,sizeof p->error,"cyclic dependency at %s",q->nodes[blocked].info.name);
-            goto fail;
-        }
-    }
+    if (!schedule(p,q)) goto fail;
     p->error[0]=0;
     return q;
 allocation:
@@ -248,15 +310,18 @@ static void execute(dg_runtime *s,size_t i,const dg_feed *feeds,size_t frame) {
                 out[k]=n->op.noise.peak*(m->random*0x1p-31-1);
                 break;
             case DG_RC: out[k]+=n->alpha*(a[k]-out[k]); break;
-            case DG_MEMORY: {
-                double *cell=s->data+n->history+m->head*lanes+k;
-                out[k]=*cell;
-                *cell=a[k];
-                break;
-            }
+            case DG_MEMORY: out[k]=s->data[n->history+m->head*lanes+k]; break;
         }
     }
-    if (n->info.kind==DG_MEMORY && ++m->head==n->op.delay) m->head=0;
+}
+
+static void commit_delay(dg_runtime *s,size_t i) {
+    const instruction *nodes=s->plan->nodes,*n=nodes+i;
+    memory *m=s->memory+i;
+    size_t lanes=n->info.spec.channels;
+    memcpy(s->data+n->history+m->head*lanes,s->data+nodes[n->input[0]].slot,
+           lanes*sizeof(double));
+    if (++m->head==n->op.delay) m->head=0;
 }
 
 bool dg_patch_process(dg_runtime *s,size_t frames,const dg_feed *feeds,size_t inputs,
@@ -279,6 +344,7 @@ bool dg_patch_process(dg_runtime *s,size_t frames,const dg_feed *feeds,size_t in
     for (size_t i=0;i<inputs;++i) s->memory[feeds[i].port.index].feed=i;
     for (size_t t=0;t<frames;++t) {
         for (size_t j=0;j<q->count;++j) execute(s,q->order[j],feeds,t);
+        for (size_t j=0;j<q->delays;++j) commit_delay(s,q->order[j]);
         for (size_t j=0;j<outputs;++j) {
             const instruction *n=q->nodes+taps[j].port.index;
             size_t lanes=n->info.spec.channels;
