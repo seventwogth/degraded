@@ -58,6 +58,9 @@ typedef struct {
     // field_id, field=1/2 only indicates the raster parity in PLL mode.
     double h_predict,h_edge,v_predict,v_edge;
     bool parity_sync,field_id;
+    // Carrier phase at burst centre before the loop correction, radians.
+    // The first valid pair seeds the prediction. c_reference requires c_sync.
+    double c_predict,c_reference;
 } dg_pal_line;
 
 typedef struct dg_pal_receiver dg_pal_receiver;

@@ -24,7 +24,18 @@ typedef struct {
     double tracking_um; // Static offset normal to the track, -49..49 um.
     bool chroma_2h; // Average recovered chroma with the input two lines earlier.
     bool truth; // Diagnostic map-based concealment, mutually exclusive with compensate.
+    bool detect_rf; // Share noisy pre-limiter RF with detector and colour AGC.
 } dg_vhs_options;
+
+// Causal envelope detector, 24 MHz, nominal input magnitude 1. Zero-init
+// at startup. Supply only observed, nonnegative RF magnitudes. An extended
+// loss can indicate tracking trouble, but RF alone cannot identify its cause.
+typedef enum { DG_RF_OK, DG_RF_DROP, DG_RF_LOSS } dg_rf_state;
+typedef struct {
+    dg_rf_state state;
+    unsigned low,high;
+} dg_rf_detector;
+dg_rf_state dg_rf_step(dg_rf_detector *detector,double magnitude);
 
 // At most two source defects per line. End is exclusive; empty = {0,0}.
 typedef struct { unsigned first,end; } dg_vhs_range;
@@ -51,6 +62,10 @@ typedef struct {
     unsigned comb_samples;
     double slope,colour_delay; // samples across line, samples relative to Y
     dg_vhs_range replaced_y[2],replaced_c[2]; // truth mode, output coordinates
+    // detect_rf only. First assertion in active-window coordinates,
+    // valid when rf_events > 0. Counts exclude blanking.
+    double rf_min,rf_rms;
+    unsigned rf_first,rf_events,rf_drop_samples,rf_loss_samples;
 } dg_vhs_trace;
 
 typedef bool (*dg_vhs_probe)(void *context,const dg_vhs_trace *trace);

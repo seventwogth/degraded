@@ -28,6 +28,7 @@ typedef struct {
     double drift,speed,slip,skew,flutter,pressure;
     double tension,head_error,settling,switch_error,noise_floor,line_level;
     double damage_rate;
+    dg_rf_detector detector;
     incident crease,stall,fade;
     double wander,azimuth,level,servo,head_end;
     uint64_t prior_start,origin;
@@ -101,17 +102,33 @@ void vhs_lowpass(double *h,double mhz) {
     for (int i=0;i<=2*RADIUS;++i) h[i]/=sum;
 }
 
-// Quadrature phase discriminator. Contact loss lowers the carrier, not
-// picture brightness. In a deep dropout the limiter follows a competing
-// tone or loses lock to noise. Both are deliberately controllable scenarios.
-static double fm_read(deck *d,double i,double q,double sigma,double spur,uint32_t *rng) {
-    i+=sigma*noise(rng);
-    q+=sigma*noise(rng);
+// Add electronics noise and the competing carrier once, preserving the
+// draw order of the original discriminator even with the detector off.
+static void preamp(double *i,double *q,double sigma,double spur,uint32_t *rng) {
+    *i+=sigma*noise(rng);
+    *q+=sigma*noise(rng);
     if (spur!=0) {
         double a=radians_mhz*spur;
-        i+=.10*cos(a);
-        q+=.10*sin(a);
+        *i+=.10*cos(a);
+        *q+=.10*sin(a);
     }
+}
+
+static void observe_rf(dg_rf_detector *detector,dg_vhs_trace *t,unsigned j,double rf) {
+    dg_rf_state previous=detector->state;
+    dg_rf_state state=dg_rf_step(detector,rf);
+    if (state!=DG_RF_OK && previous==DG_RF_OK) {
+        if (!t->rf_events) t->rf_first=j;
+        ++t->rf_events;
+    }
+    t->rf_drop_samples+=state==DG_RF_DROP;
+    t->rf_loss_samples+=state==DG_RF_LOSS;
+    t->rf_min=fmin(t->rf_min,rf);
+    t->rf_rms+=rf*rf;
+}
+
+// Quadrature phase discriminator. The phase difference discards magnitude.
+static double fm_read(deck *d,double i,double q) {
     double delta=atan2(q*d->prior_i-i*d->prior_q,i*d->prior_i+q*d->prior_q);
     d->prior_i=i; d->prior_q=q;
     return clip(delta/radians_mhz-4.1,-.12,.86);
@@ -387,6 +404,7 @@ static bool play_line(deck *d,const vhs_line *l) {
     }
     if (!d->seen || d->origin!=l->origin || l->start-d->prior_start!=H) {
         d->rows=0;
+        d->detector=(dg_rf_detector){0};
         d->jitter=0;
         memset(d->history,0,sizeof d->history);
         if (d->opt.chroma_2h) memset(d->comb,0,sizeof d->comb);
@@ -496,6 +514,7 @@ static bool play_line(deck *d,const vhs_line *l) {
         spur_phase=12*noise(&key);
     }
     double main_energy=0,side_energy=0,mixed_energy=0,chroma_energy=0;
+    if (d->opt.detect_rf) trace.rf_min=INFINITY;
     for (int j=0;j<W;++j) {
         double depth=depth_at((unsigned)j,trace.first,trace.length);
         if (trace.scar_length)
@@ -517,7 +536,13 @@ static bool play_line(deck *d,const vhs_line *l) {
             mixed_energy+=i*i+q*q;
             chroma_energy+=attenuation*attenuation*(other.u*other.u+other.v*other.v);
         }
-        double demod=fm_read(d,i,q,sigma,spur,&rng);
+        double rf=d->opt.detect_rf ? 0 : sqrt(i*i+q*q);
+        preamp(&i,&q,sigma,spur,&rng);
+        if (d->opt.detect_rf) {
+            rf=sqrt(i*i+q*q);
+            if (j>=left && j<right) observe_rf(&d->detector,&trace,(unsigned)j,rf);
+        }
+        double demod=fm_read(d,i,q);
         if (!j || j==left) playback=demod;
         s->y[j]=(demod+.85*playback)/1.85;
         playback+=.16*(s->y[j]-playback);
@@ -528,7 +553,7 @@ static bool play_line(deck *d,const vhs_line *l) {
         double c=cos(angle),b=sin(angle);
         double u=envelope*points[j].u/VHS_SCALE+attenuation*other.u;
         double v=envelope*points[j].v/VHS_SCALE+attenuation*other.v;
-        double rf=fmin(1,sqrt(i*i+q*q));
+        rf=fmin(1,rf);
         double agc=1/fmax(.20,rf);
         double gate=clip((rf-.025)/.12,0,1);
         double gain=gate*(worn ? .90 : .97)*agc;
@@ -548,6 +573,7 @@ static bool play_line(deck *d,const vhs_line *l) {
         }
     }
     double n=right-left;
+    trace.rf_rms=sqrt(trace.rf_rms/n);
     trace.main_rf=sqrt(main_energy/n);
     trace.side_rf=sqrt(side_energy/n);
     trace.mixed_rf=sqrt(mixed_energy/n);

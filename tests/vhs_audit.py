@@ -79,7 +79,8 @@ def check(root):
         assert len(samples) == len(data)
         return samples, rows, counts
 
-    clean, _, full = play('clean', source, '--dropouts', '0', '--vhs-strict')
+    clean, default_rows, full = play('clean', source, '--dropouts', '0', '--vhs-strict')
+    assert 'rf_events' not in default_rows[0]
     assert full['picture'] == 576*W-1536 and full['blanking'] == 242688
     partial = source.copy().reshape(-1,H)
     partial[313:,134:188] = 0
@@ -111,6 +112,21 @@ def check(root):
         np.testing.assert_array_equal(original[~mask], repaired[~mask])
         assert np.any(repaired[mask] != original[mask])
         return original, repaired, rows
+
+    # The envelope detector sees the same pre-limiter waveform with and
+    # without the optional map-based concealment after demodulation.
+    defect = ['--vhs-detect', '--dropouts', '0', *scar(110, 600, 65.5)]
+    _, detected, _ = play('detected', source[:F], *defect)
+    _, labelled, _ = play('detected-truth', source[:F], *defect, '--vhs-truth')
+    assert not any(int(r['replaced']) for r in detected)
+    assert any(int(r['replaced']) for r in labelled)
+    for x, y in zip(detected, labelled, strict=True):
+        assert all(x[k] == y[k] for k in x if k.startswith('rf_'))
+    event = detected[110-23]
+    assert int(event['rf_events']) == 1 and int(event['rf_loss_samples']) == 0
+    assert 5 <= int(event['rf_first'])-int(event['scar_first']) <= 15
+    assert 90 < int(event['rf_drop_samples']) <= 131
+    assert 0 < float(event['rf_min']) < .2 < float(event['rf_rms'])
 
     flags = ['--dropouts', '0', *scar(307, 600)]
     off, truth, rows = paired('grey', source[:F], *flags)

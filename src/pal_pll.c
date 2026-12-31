@@ -66,11 +66,15 @@ double pal_pll_colour(pal_pll *p,dg_pal_line *l,double omega,double centre,doubl
     c->time=t;
     l->c_sync=l->sign!=0;
     l->c_phase=0;
+    l->c_predict=c->phase;
+    l->c_reference=0;
     if (l->c_sync) {
         if (!c->initialized) {
             c->phase=remainder(reference,tau);
             c->initialized=true;
         }
+        l->c_predict=c->phase;
+        l->c_reference=remainder(reference,tau);
         double error=remainder(reference-c->phase,tau);
         l->c_phase=error;
         c->missed=0;

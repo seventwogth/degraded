@@ -78,7 +78,7 @@ static void usage(FILE *f) {
           "         B: PAL CVBS at 24 MHz or RGB24 768x576 25p. Default A to B to A.\n"
           "         [--omit-h START_MS MS] [--omit-v START_MS MS] [--omit-burst START_MS MS]\n"
           "         [--display] [--crt-video] [--exposure-ms MS] [--decay-ms MS]\n"
-          "         [--vhs sp|worn|tracking] [--tape-seed N] [--dropouts N] [--compensate|--vhs-truth]\n"
+          "         [--vhs sp|worn|tracking] [--tape-seed N] [--dropouts N] [--vhs-detect] [--compensate|--vhs-truth]\n"
           "         [--vhs-strict] (reject missing picture windows and unclassified samples)\n"
           "         [--vhs-save NEW.dgv] [--vhs-scar X_MM Y_MM RADIUS_MM] [--tracking-um -49..49]\n"
           "         [--chroma-2h] (VHS playback colour comb filter)\n"
@@ -109,6 +109,7 @@ static void usage(FILE *f) {
           "     Edits run in order on a loaded tape. Use --vhs-save NEW.dgv to keep them.\n"
           "     Peak is a relative field (0 unchanged, 3 full). Move clips by whole 40 ms frames.\n"
           "     --dropouts overrides tape damage (0..10 starts per field).\n"
+          "     --vhs-detect uses noisy RF for colour AGC and reports events without concealment.\n"
           "     --instability enables transport faults and TV hold. Event rate is per second.\n"
           "     --flywheel keeps the receiver running through damaged sync on replay.\n"
           "PAL-03: 8 generated fields, image with --image, replay with --input.\n"
@@ -196,6 +197,7 @@ static bool parse(options *o,int argc,char **argv) {
         if (!strcmp(key,"--physical")) { o->physical=o->pll=true; continue; }
         if (!strcmp(key,"--typed-channel")) { o->typed=true; continue; }
         if (!strcmp(key,"--loaded")) { o->loaded=true; continue; }
+        if (!strcmp(key,"--vhs-detect")) { o->vhs.detect_rf=true; continue; }
         if (!strcmp(key,"--vhs-truth")) { o->vhs.truth=true; continue; }
         if (!strcmp(key,"--vhs-strict")) { o->strict_record=true; continue; }
         if (!strcmp(key,"--compensate")) { o->vhs.compensate=true; continue; }
@@ -450,7 +452,8 @@ static bool parse(options *o,int argc,char **argv) {
     if (!o->vhs.instability && o->vhs.event_rate) return false;
     if (o->vhs.instability) o->flywheel=true;
     if (o->vhs.truth && o->vhs.compensate) return false;
-    if ((o->strict_record || o->vhs.truth || o->vhs.compensate || o->vhs.chroma_2h || o->tape_seed_set || o->vhs.custom_dropouts ||
+    if (o->vhs.detect_rf && o->raster) return false;
+    if ((o->strict_record || o->vhs.detect_rf || o->vhs.truth || o->vhs.compensate || o->vhs.chroma_2h || o->tape_seed_set || o->vhs.custom_dropouts ||
          o->tracking_set || o->vhs.scar.radius_mm) && !o->vhs.profile) return false;
     o->vhs.player_seed=o->seed;
     if (o->no_title && o->scene!=SCENE_50I && o->scene!=SCENE_25P) return false;
@@ -522,14 +525,16 @@ static bool play(const options *o,const dg_vhs_tape *tape,size_t length,result *
         dg_vhs_replay(tape,res->playback,length,&o->vhs,trace_line,res);
 }
 
-static bool write_trace(const char *path,const result *res,bool comb,bool truth) {
+static bool write_trace(const char *path,const result *res,const dg_vhs_options *vhs) {
     FILE *f=fopen(path,"w");
     if (!f) { perror(path); return false; }
+    bool comb=vhs->chroma_2h,truth=vhs->truth;
     bool ok=fputs("sample,offset_samples,contact,switching,drop_first,drop_length,replaced",f)>=0;
     if (res->flywheel) ok=ok && fputs(",crease,slip,fade,sync_gain,burst_gain,burst_error_rad",f)>=0;
     ok=ok && fputs(",track,head_x_mm,head_y_mm,cross_um,overlap,scar_first,scar_length",f)>=0;
     ok=ok && fputs(",side_delta,side_overlap,main_rf,side_rf,mixed_rf,side_chroma",f)>=0;
     if (truth) ok=ok && fputs(",slope,delay_c,y0,y0_end,y1,y1_end,c0,c0_end,c1,c1_end",f)>=0;
+    if (vhs->detect_rf) ok=ok && fputs(",rf_min,rf_rms,rf_first,rf_events,rf_drop_samples,rf_loss_samples",f)>=0;
     if (comb) ok=ok && fputs(",chroma_in,chroma_out,comb_samples",f)>=0;
     ok=ok && fputc('\n',f)!=EOF;
     for (size_t i=0;ok && i<res->traces;++i) {
@@ -549,6 +554,8 @@ static bool write_trace(const char *path,const result *res,bool comb,bool truth)
                 for (int k=0;k<2;k++) ok=ok && fprintf(f,",%u,%u",r[k].first,r[k].end)>=0;
             }
         }
+        if (vhs->detect_rf) ok=ok && fprintf(f,",%.9f,%.9f,%u,%u,%u,%u",t->rf_min,t->rf_rms,
+            t->rf_first,t->rf_events,t->rf_drop_samples,t->rf_loss_samples)>=0;
         if (comb) ok=ok && fprintf(f,",%.9f,%.9f,%u",t->chroma_in,t->chroma_out,t->comb_samples)>=0;
         ok=ok && fputc('\n',f)!=EOF;
     }
@@ -728,7 +735,7 @@ static bool write_lines(const char *path,const result *res,const options *o) {
     bool ok=fputs("sample,burst_V,burst_rad,pal_sign,state",f)>=0;
     if (res->fields) ok=ok && fputs(",field,origin,phase_rad,line,row",f)>=0;
     if (res->flywheel) ok=ok && fputs(",h_sync,v_sync,h_error,v_error,expansion,saturation",f)>=0;
-    if (res->pll) ok=ok && fputs(",h_locked,h_phase,h_period,v_locked,v_phase,v_period,c_sync,c_locked,c_phase,c_hz,h_predict,h_edge,v_predict,v_edge,parity_sync,field_id",f)>=0;
+    if (res->pll) ok=ok && fputs(",h_locked,h_phase,h_period,v_locked,v_phase,v_period,c_sync,c_locked,c_phase,c_hz,h_predict,h_edge,v_predict,v_edge,parity_sync,field_id,c_predict,c_reference",f)>=0;
     if (o->mix_path) ok=ok && fputs(",mix_b,a_edge,b_edge",f)>=0;
     ok=ok && fputc('\n',f)!=EOF;
     for (size_t i=0;ok && i<res->count;++i) {
@@ -747,7 +754,8 @@ static bool write_lines(const char *path,const result *res,const options *o) {
             if (l->h_sync) ok=ok && fprintf(f,"%.9f",l->h_edge)>=0;
             ok=ok && fprintf(f,",%.9f,",l->v_predict)>=0;
             if (l->v_sync) ok=ok && fprintf(f,"%.9f",l->v_edge)>=0;
-            ok=ok && fprintf(f,",%d,%d",l->parity_sync,l->field_id)>=0;
+            ok=ok && fprintf(f,",%d,%d,%.12f,",l->parity_sync,l->field_id,l->c_predict)>=0;
+            if (l->c_sync) ok=ok && fprintf(f,"%.12f",l->c_reference)>=0;
         }
         if (o->mix_path) {
             // Offline comparison only. Neither phase is available to the PLL.
@@ -871,7 +879,7 @@ static bool save(const options *o,const double *source,size_t length,const resul
     } else if (!write_png(paths[IMAGE],res->lines,res->count)) return false;
     const double *video=res->playback ? res->playback : source;
     if (res->playback && (!write_signal(paths[PLAYBACK],video,length) ||
-                          !write_trace(paths[TRACE],res,o->vhs.chroma_2h,o->vhs.truth))) return false;
+                          !write_trace(paths[TRACE],res,&o->vhs))) return false;
     return (!o->physical || write_pulses(paths[EDGES],res))
         && (!o->camera_log || write_camera_log(paths[CAMERA],&o->camera))
         && write_lines(paths[LINES],res,o)
